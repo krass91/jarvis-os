@@ -1,0 +1,45 @@
+{
+  "name": "jarvis-os",
+  "productName": "JARVIS OS",
+  "version": "1.0.6",
+  "description": "JARVIS OS - СѓРїСЂР°РІР»РµРЅРёРµ РЅР° РёРЅСЃС‚Р°Р»РёСЂР°РЅРёС‚Рµ С‚Рё РїСЂРѕРіСЂР°РјРё СЃ Р¶РµСЃС‚РѕРІРµ РїСЂРµРґ РєР°РјРµСЂР°С‚Р°",
+  "author": "JARVIS OS",
+  "license": "MIT",
+  "main": "electron/main.js",
+  "scripts": {
+    "start": "electron .",
+    "start:windowed": "electron . --windowed",
+    "pack": "electron-builder --win --x64 --dir",
+    "dist": "node scripts/build-portable.js"
+  },
+  "devDependencies": {
+    "electron": "45.8.1",
+    "electron-builder": "26.18.0"
+  },
+  "build": {
+    "appId": "os.jarvis.desktop",
+    "productName": "JarvisOS",
+    "copyright": "JARVIS OS",
+    "compression": "normal",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "electron/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      { "from": "server.js", "to": "jarvis/server.js" },
+      { "from": "public", "to": "jarvis/public" },
+      { "from": "bin", "to": "jarvis/bin" },
+      { "from": "helper", "to": "jarvis/helper" },
+      { "from": "build/icon.ico", "to": "jarvis/icon.ico" },
+      { "from": "data", "to": "jarvis/data", "filter": ["apps.json", "icons/**/*"] }
+    ],
+    "win": {
+      "icon": "build/icon.ico"
+    }
+  }
+}
+

@@ -1,0 +1,354 @@
+<!doctype html>
+<html lang="bg">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>JARVIS OS</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3CradialGradient id='g' cx='50%25' cy='50%25' r='50%25'%3E%3Cstop offset='0' stop-color='%23bfe9ff'/%3E%3Cstop offset='.55' stop-color='%233fa9ff'/%3E%3Cstop offset='1' stop-color='%230b2a5b'/%3E%3C/radialGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='16' fill='%230a0d14'/%3E%3Ccircle cx='32' cy='32' r='19' fill='none' stroke='url(%23g)' stroke-width='6'/%3E%3Ccircle cx='32' cy='32' r='8' fill='url(%23g)'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/css/style.css">
+</head>
+<body>
+  <div id="stage">
+    <!-- Camera feed -->
+    <video id="cam" autoplay muted playsinline></video>
+    <div id="camFallback" aria-hidden="true"></div>
+    <div id="desktopBg" aria-hidden="true"></div>
+    <div id="desktopDim" aria-hidden="true"></div>
+    <div id="camVignette" aria-hidden="true"></div>
+
+    <!-- HOME: favourite apps arranged on two arcs (like the clip) -->
+    <section id="home" class="view" aria-label="Любими програми">
+      <div id="homeLeft" class="home-side left"></div>
+      <div id="homeRight" class="home-side right"></div>
+    </section>
+
+    <!-- Scrim behind overlays -->
+    <div id="scrim" aria-hidden="true"></div>
+
+    <!-- LIBRARY: all installed programs + open windows -->
+    <section id="library" class="view hidden" aria-label="Всички програми">
+      <div class="panel lib-panel">
+        <header class="lib-head">
+          <div class="tabs" role="tablist">
+            <button class="tab hit active" data-action="tab" data-tab="apps" data-label="Всички програми" role="tab">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/></svg>
+              <span>Програми</span><span class="cnt" id="tabAppsCount">0</span>
+            </button>
+            <button class="tab hit" data-action="tab" data-tab="windows" data-label="Прозорци" role="tab">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="13" rx="2.5"/><path d="M8 21h8M12 17v4"/></svg>
+              <span>Прозорци</span><span class="cnt" id="tabWinCount">0</span>
+            </button>
+          </div>
+          <div class="lib-search mouse-hidden" role="search">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+            <input id="libSearch" type="text" placeholder="Търси програма… (пиши тук)" autocomplete="off" spellcheck="false" aria-label="Търсене на програма">
+            <button id="libSearchClear" class="search-clear" aria-label="Изчисти търсенето" title="Изчисти">✕</button>
+          </div>
+          <div class="head-actions">
+            <button class="pill-btn hit" id="rescanBtn" data-action="rescan" data-label="Пресканирай програмите">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+              <span>Обнови</span>
+            </button>
+            <button class="icon-btn hit" data-action="home" data-label="Затвори" aria-label="Затвори">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+            </button>
+          </div>
+        </header>
+
+        <div class="lib-body">
+          <button class="pager prev hit" id="pagerPrev" data-action="page" data-dir="-1" data-label="Назад" aria-label="Назад">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg>
+          </button>
+
+          <div id="libGrid" class="lib-grid" role="tabpanel"></div>
+          <div id="winList" class="win-list hidden" role="tabpanel"></div>
+          <div id="emptyState" class="empty-state hidden"></div>
+
+          <button class="pager next hit" id="pagerNext" data-action="page" data-dir="1" data-label="Напред" aria-label="Напред">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5l7 7-7 7"/></svg>
+          </button>
+        </div>
+
+        <footer class="lib-foot">
+          <div class="pager-dots" id="pagerDots"></div>
+          <div class="lib-tip" id="libTip">Щипни или почукай два пъти върху икона, за да я отвориш • Длан наляво/надясно = страница</div>
+        </footer>
+      </div>
+    </section>
+
+    <!-- SETTINGS -->
+    <section id="settings" class="view hidden" aria-label="Настройки">
+      <div class="panel settings-panel">
+        <header class="set-head">
+          <div>
+            <h2>Настройки</h2>
+            <p id="setSubtitle">Жестове, чувствителност и любими програми</p>
+          </div>
+          <button class="icon-btn hit" data-action="home" data-label="Затвори" aria-label="Затвори">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+          </button>
+        </header>
+
+        <div class="set-body">
+          <div class="set-row desktop-only">
+            <div>
+              <div class="set-label">Фон на десктопа</div>
+              <div class="set-desc" id="setBgName">По подразбиране (тъмен градиент). Избери своя снимка от компютъра — JPG, PNG, WEBP, GIF или BMP до 20 MB.</div>
+            </div>
+            <div class="set-ctrl">
+              <input type="file" id="bgFile" accept="image/png,image/jpeg,image/webp,image/gif,image/bmp" class="hidden">
+              <button class="pill-btn" id="bgPickBtn">Избери снимка…</button>
+              <button class="pill-btn" id="bgClearBtn">По подразбиране</button>
+            </div>
+          </div>
+          <div class="set-row desktop-only">
+            <div>
+              <div class="set-label">Затъмняване на фона</div>
+              <div class="set-desc">По-тъмно = иконите се четат по-лесно върху светли снимки (0–85%).</div>
+            </div>
+            <div class="set-ctrl"><input type="range" id="setBgDim" min="0" max="85" step="1"><output id="outBgDim"></output></div>
+          </div>
+          <div class="set-row desktop-only">
+            <div>
+              <div class="set-label">Размиване на фона</div>
+              <div class="set-desc">Леко размиване на снимката зад иконите (0–20 px).</div>
+            </div>
+            <div class="set-ctrl"><input type="range" id="setBgBlur" min="0" max="20" step="1"><output id="outBgBlur"></output></div>
+          </div>
+          <div class="set-row desktop-only">
+            <div>
+              <div class="set-label">Стартирай с Windows</div>
+              <div class="set-desc">Launcher-ът да се пуска сам при влизане в Windows, вместо обикновения работен плот. Може да се изключи по всяко време.</div>
+            </div>
+            <div class="set-ctrl"><button class="switch" id="setAutostart" role="switch" aria-checked="false"><i></i></button></div>
+          </div>
+          <div class="set-row gesture-hidden">
+            <div>
+              <div class="set-label">Обхват на ръката</div>
+              <div class="set-desc">По-висока стойност = по-малко движение на ръката стига до иконите по края.</div>
+            </div>
+            <div class="set-ctrl"><input type="range" id="setGain" min="1.1" max="2.6" step="0.05"><output id="outGain"></output></div>
+          </div>
+          <div class="set-row gesture-hidden">
+            <div>
+              <div class="set-label">Начин на избор</div>
+              <div class="set-desc">Как да избираш икони: с двойно почукване на пръста (като тап на екран), с щипка или и двете.</div>
+            </div>
+            <div class="set-ctrl">
+              <select id="setSelectMode" class="cam-select" aria-label="Начин на избор">
+                <option value="tap">Двойно почукване (тап)</option>
+                <option value="pinch">Щипка с два пръста</option>
+                <option value="both" selected>И двете</option>
+              </select>
+            </div>
+          </div>
+          <div class="set-row gesture-hidden">
+            <div>
+              <div class="set-label">Пръст за курсора</div>
+              <div class="set-desc">Кой пръст движи курсора и с който почукваш два пъти (показалец по подразбиране).</div>
+            </div>
+            <div class="set-ctrl">
+              <select id="setCursorFinger" class="cam-select" aria-label="Пръст за курсора">
+                <option value="index" selected>Показалец</option>
+                <option value="middle">Среден пръст</option>
+                <option value="ring">Безименен пръст</option>
+              </select>
+            </div>
+          </div>
+          <div class="set-row gesture-hidden">
+            <div>
+              <div class="set-label">Щипка с пръсти</div>
+              <div class="set-desc">Кои два пръста се допират за щипка (при начин на избор „Щипка“ или „И двете“).</div>
+            </div>
+            <div class="set-ctrl">
+              <select id="setPinchPair" class="cam-select" aria-label="Щипка с пръсти">
+                <option value="thumb-index">Палец + показалец</option>
+                <option value="thumb-middle" selected>Палец + среден</option>
+                <option value="thumb-ring">Палец + безименен</option>
+                <option value="index-middle">Показалец + среден</option>
+              </select>
+            </div>
+          </div>
+          <div class="set-row gesture-hidden">
+            <div>
+              <div class="set-label">Лесно щипване</div>
+              <div class="set-desc">Колко близо трябва да са двата пръста за щипка. По-високо = по-лесно (0.42 по подразбиране).</div>
+            </div>
+            <div class="set-ctrl"><input type="range" id="setPinch" min="0.26" max="0.68" step="0.01"><output id="outPinch"></output></div>
+          </div>
+          <div class="set-row gesture-hidden">
+            <div>
+              <div class="set-label">Тест на щипка (на живо)</div>
+              <div class="set-desc">Доближи двата избрани пръста — лентата става зелена и пише „ЩИПКА ✓“, когато жестът е разпознат.</div>
+            </div>
+            <div class="set-ctrl pinch-meter">
+              <div class="pm-bar"><i id="pinchMeterFill"></i></div>
+              <span id="pinchMeterText">–</span>
+            </div>
+          </div>
+          <div class="set-row gesture-hidden">
+            <div>
+              <div class="set-label">Тест на двойно почукване (на живо)</div>
+              <div class="set-desc">Посочи и почукай с пръст два пъти — тук пише „тап 1/2“, после „ГОТОВО ✓“.</div>
+            </div>
+            <div class="set-ctrl"><span id="tapMeterText" class="tap-meter-text">–</span></div>
+          </div>
+          <div class="set-row gesture-hidden">
+            <div>
+              <div class="set-label">Плавност на курсора</div>
+              <div class="set-desc">По-ниско = по-плавно, но по-забавено. По-високо = по-отзивчиво.</div>
+            </div>
+            <div class="set-ctrl"><input type="range" id="setSmooth" min="0.1" max="0.65" step="0.01"><output id="outSmooth"></output></div>
+          </div>
+          <div class="set-row gesture-hidden">
+            <div>
+              <div class="set-label">Показвай скелета на ръката</div>
+              <div class="set-desc">За диагностика - виждаш как се проследява ръката ти.</div>
+            </div>
+            <div class="set-ctrl"><button class="switch" id="setSkeleton" role="switch" aria-checked="false"><i></i></button></div>
+          </div>
+          <div class="set-row">
+            <div>
+              <div class="set-label">Звукови ефекти</div>
+              <div class="set-desc">Леки звуци при hover, избор и отваряне.</div>
+            </div>
+            <div class="set-ctrl"><button class="switch on" id="setSound" role="switch" aria-checked="true"><i></i></button></div>
+          </div>
+          <div class="set-row gesture-hidden">
+            <div>
+              <div class="set-label">Камера</div>
+              <div class="set-desc" id="setCamInfo">-</div>
+            </div>
+            <div class="set-ctrl">
+              <select id="setCamSelect" class="cam-select" aria-label="Избор на камера"><option value="">Автоматично</option></select>
+              <button class="pill-btn" id="setCamBtn">Свържи</button>
+            </div>
+          </div>
+          <div class="set-row">
+            <div>
+              <div class="set-label">Любими програми</div>
+              <div class="set-desc">От „Всички програми“ натисни ★ върху икона, за да я сложиш (или махнеш) от началния екран. Максимум 10.</div>
+            </div>
+            <div class="set-ctrl"><button class="pill-btn hit" data-action="fav-reset" data-label="Върни любимите по подразбиране">Нулирай</button></div>
+          </div>
+          <div class="set-row">
+            <div>
+              <div class="set-label">Списък с програми</div>
+              <div class="set-desc" id="setAppsInfo">-</div>
+            </div>
+            <div class="set-ctrl"><button class="pill-btn hit" data-action="rescan" data-label="Пресканирай програмите">Пресканирай</button></div>
+          </div>
+          <div class="set-help gesture-hidden">
+            <div class="set-help-title">Жестове</div>
+            <ul>
+              <li><b>Двойно почукване (тап)</b> - посочи икона с пръст (показалец) и почукай два пъти: свий пръста надолу към дланта и го изпъни, все едно натискаш екран. При първия тап се появява жълт пръстен, при втория - иконата се отваря.</li>
+              <li><b>Щипка</b> - допри двата избрани пръста един до друг (по подразбиране палец + среден). Курсорът става зелен и пише „ЩИПКА ✓“.</li>
+              <li><b>Отворена длан</b> наляво / надясно - смяна на страница</li>
+              <li><b>Знак „V“</b> (показалец + среден), задръж - отваря/затваря всички програми</li>
+              <li><b>Назад</b> - щипни/почукай бутона ✕ горе вдясно, знака „V“ или натисни Esc</li>
+            </ul>
+          </div>
+          <div class="set-help mouse-hidden">
+            <div class="set-help-title">Мишка и клавиатура</div>
+            <ul>
+              <li><b>Клик</b> върху икона - отваря програмата / избира бутон</li>
+              <li><b>Стрелки ↑ ↓ ← → и Enter</b> - избор на икона и отваряне (на началния екран и в „Всички“)</li>
+              <li><b>1 – 9</b> - отваря любима програма направо от началния екран</li>
+              <li><b>A</b> - всички програми, <b>W</b> - отворени прозорци, <b>S</b> - настройки, <b>Esc</b> - назад</li>
+              <li>В „Всички“ просто <b>пиши</b> името на програмата - търсенето е на живо, <b>Enter</b> я отваря</li>
+              <li class="mouse-only-li"><b>F11</b> - цял екран / прозорец</li>
+              <li class="desktop-only"><b>Скрий</b> (в лентата долу) - минимизира launcher-а, за да видиш работния плот; лентата на Windows отдолу остава видима</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Dynamic island notifications -->
+    <div id="island" role="status" aria-live="polite">
+      <div class="island-icon" id="islandIcon"></div>
+      <div class="island-text">
+        <div class="island-title" id="islandTitle"></div>
+        <div class="island-msg" id="islandMsg"></div>
+      </div>
+      <div class="island-arrow" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17L17 7M9 7h8v8"/></svg>
+      </div>
+      <div class="island-progress"><i></i></div>
+    </div>
+
+    <!-- Hover label near the cursor -->
+    <div id="labelPill">
+      <span class="pill-icon" id="pillIcon"></span>
+      <span class="pill-name" id="pillName"></span>
+      <span class="pill-sub" id="pillSub"></span>
+    </div>
+
+    <!-- Bottom dock (mouse fallback + discoverability) -->
+    <nav id="dock" aria-label="Контроли">
+      <button class="dock-btn hit" data-action="open-library" data-tab="apps" data-label="Всички програми" data-sub="A">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/></svg>
+        <span>Всички</span>
+      </button>
+      <button class="dock-btn hit" data-action="open-library" data-tab="windows" data-label="Отворени прозорци" data-sub="W">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="13" rx="2.5"/><path d="M8 21h8M12 17v4"/></svg>
+        <span>Прозорци</span>
+      </button>
+      <button class="dock-btn hit" data-action="open-settings" data-label="Настройки" data-sub="S">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h10M18 6h2M4 12h2M10 12h10M4 18h7M15 18h5"/><circle cx="16" cy="6" r="2"/><circle cx="8" cy="12" r="2"/><circle cx="13" cy="18" r="2"/></svg>
+        <span>Настройки</span>
+      </button>
+      <button class="dock-btn hit desktop-only" data-action="minimize-app" data-label="Скрий прозореца (покажи работния плот)" data-sub="—">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M5 12h14"/></svg>
+        <span>Скрий</span>
+      </button>
+      <span class="dock-sep" aria-hidden="true"></span>
+      <button class="dock-btn quit hit" data-action="quit-app" data-label="Изход от JARVIS OS" data-sub="Alt+F4">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v9"/><path d="M6.3 6.8a8 8 0 1 0 11.4 0"/></svg>
+        <span>Изход</span>
+      </button>
+    </nav>
+
+    <!-- Status chip -->
+    <div id="statusChip">
+      <i id="statusDot"></i>
+      <span id="statusText">JARVIS OS</span>
+    </div>
+
+    <!-- Gesture / keyboard hint -->
+    <div id="hint"><span id="hintGest" class="gesture-hidden">Посочи с показалец и почукай два пъти върху иконата — или я щипни (палец + среден пръст)</span><span id="hintMouse" class="mouse-hidden">Клик = отваряне • ↑↓←→ + Enter = избор • 1–9 = любими • A = всички, W = прозорци, S = настройки</span></div>
+
+    <!-- Canvas for cursor, trail, particles, skeleton -->
+    <canvas id="fx" aria-hidden="true"></canvas>
+
+    <!-- Launch animation layer -->
+    <div id="launchLayer" aria-hidden="true"></div>
+    <div id="flash" aria-hidden="true"></div>
+
+    <!-- Camera error / retry card -->
+    <div id="camError" class="hidden">
+      <div class="cam-error-card">
+        <div class="cam-error-ico">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 10l5.5-3.2A1 1 0 0 1 22 7.6v8.8a1 1 0 0 1-1.5.8L15 14"/><rect x="2" y="6" width="13" height="12" rx="3"/><path d="M3 3l18 18"/></svg>
+        </div>
+        <h3 id="camErrorTitle">Няма достъп до камерата</h3>
+        <p id="camErrorText">Разреши камерата от браузъра (иконата вдясно в адрес бара) или провери дали друга програма не я използва. Можеш да продължиш и с мишката.</p>
+        <div class="cam-error-actions">
+          <button class="pill-btn primary" id="camRetry">Опитай отново</button>
+          <button class="pill-btn" id="camDismiss">Продължи без камера</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Boot screen -->
+    <div id="boot">
+      <div class="boot-ring"><i></i><i></i><i></i></div>
+      <div class="boot-title">JARVIS OS</div>
+      <div class="boot-sub" id="bootSub">Стартирам...</div>
+    </div>
+  </div>
+
+  <script type="module" src="/js/app.js"></script>
+</body>
+</html>

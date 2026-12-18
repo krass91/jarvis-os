@@ -1,0 +1,10 @@
+node_modules/
+dist/
+JarvisOS-*.exe
+*.log
+.DS_Store
+data/apps.json
+data/config.json
+data/background.*
+data/icons/
+build/icons/
