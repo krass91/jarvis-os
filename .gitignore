@@ -8,3 +8,7 @@ data/config.json
 data/background.*
 data/icons/
 build/icons/
+
+JarvisOS-Data/
+JarvisOS-Mouse-Data/
+JarvisOS-Desktop-Data/

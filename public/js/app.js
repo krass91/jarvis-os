@@ -2064,6 +2064,19 @@ function bindSettings() {
 const tracker = {
   landmarker: null,
   modelPromise: null,
+  delegate: 'GPU',
+  switching: false,
+  modelRetries: 0,
+  modelRetryTimer: 0,
+  snap: null,
+  motion: null,
+  cpuTrial: false,
+  cpuTrialAt: 0,
+  cpuTriedAt: -1e9,
+  stats: {
+    detects: 0, results: 0, errors: 0, errStreak: 0, lastError: '',
+    lastDetectMs: 0, lastResultAt: 0, modelLoads: 0, lastLms: 0, delegate: 'GPU', motion: 0,
+  },
   stream: null,
   videoReady: false,
   starting: false,
@@ -2168,26 +2181,44 @@ function initCameraWatch() {
   } catch { /* ignore */ }
 }
 
+function handModelOpts(delegate) {
+  return {
+    baseOptions: { modelAssetPath: '/vendor/hand_landmarker.task', delegate },
+    runningMode: 'VIDEO',
+    numHands: 1,
+    // a bit more tolerant than the defaults: works in normal room light with the hand 40-90 cm away
+    minHandDetectionConfidence: 0.35,
+    minHandPresenceConfidence: 0.35,
+    minTrackingConfidence: 0.4,
+  };
+}
+
+async function createHandLandmarker(delegate) {
+  const vision = await FilesetResolver.forVisionTasks('/vendor/wasm');
+  try {
+    const lm = await HandLandmarker.createFromOptions(vision, handModelOpts(delegate));
+    tracker.delegate = delegate;
+    return lm;
+  } catch (e) {
+    if (delegate !== 'GPU') throw e;
+    console.warn('[jarvis] GPU hand model failed, using CPU:', e);
+    const lm = await HandLandmarker.createFromOptions(vision, handModelOpts('CPU'));
+    tracker.delegate = 'CPU';
+    return lm;
+  }
+}
+
 async function loadModel() {
   if (tracker.landmarker) return tracker.landmarker;
   if (tracker.modelPromise) return tracker.modelPromise;
   tracker.modelPromise = (async () => {
-    const vision = await FilesetResolver.forVisionTasks('/vendor/wasm');
-    const makeOpts = (delegate) => ({
-      baseOptions: { modelAssetPath: '/vendor/hand_landmarker.task', delegate },
-      runningMode: 'VIDEO',
-      numHands: 1,
-      minHandDetectionConfidence: 0.5,
-      minHandPresenceConfidence: 0.5,
-      minTrackingConfidence: 0.5,
-    });
-    try {
-      tracker.landmarker = await HandLandmarker.createFromOptions(vision, makeOpts('GPU'));
-    } catch (e) {
-      tracker.landmarker = await HandLandmarker.createFromOptions(vision, makeOpts('CPU'));
-    }
+    const lm = await createHandLandmarker(tracker.delegate || 'GPU');
+    tracker.landmarker = lm;
+    tracker.stats.modelLoads++;
+    tracker.stats.delegate = tracker.delegate;
+    tracker.stats.errStreak = 0;
     state.modelReady = true;
-    return tracker.landmarker;
+    return lm;
   })();
   try {
     return await tracker.modelPromise;
@@ -2195,6 +2226,137 @@ async function loadModel() {
     tracker.modelPromise = null;
     throw e;
   }
+}
+
+// Copy the current camera frame onto a 2D canvas. Feeding MediaPipe a plain canvas
+// (instead of the <video> texture) is much more reliable with hardware-decoded cameras
+// and every GPU driver in Electron.
+function grabHandFrame(v) {
+  const s = tracker.snap || (tracker.snap = {});
+  const vw = v.videoWidth || 640, vh = v.videoHeight || 360;
+  const maxW = 960;
+  let w = vw, h = vh;
+  if (vw > maxW) { w = maxW; h = Math.round((vh * maxW) / vw); }
+  if (!s.canvas) {
+    s.canvas = document.createElement('canvas');
+    s.ctx = s.canvas.getContext('2d');
+  }
+  if (s.w !== w || s.h !== h) {
+    s.canvas.width = w;
+    s.canvas.height = h;
+    s.w = w;
+    s.h = h;
+  }
+  try {
+    s.ctx.drawImage(v, 0, 0, w, h);
+  } catch {
+    return null;
+  }
+  return s.canvas;
+}
+
+// Cheap scene-motion check (32x18 thumbnail diff) used only to decide whether a silent
+// GPU delegate should be re-tried on CPU (a still empty room must not trigger it).
+function frameMotion(canvas, now) {
+  const m = tracker.motion || (tracker.motion = { canvas: null, ctx: null, prev: null, lastAt: 0, value: 0 });
+  if (!m.canvas) {
+    m.canvas = document.createElement('canvas');
+    m.canvas.width = 32;
+    m.canvas.height = 18;
+    m.ctx = m.canvas.getContext('2d', { willReadFrequently: true });
+  }
+  if (now - m.lastAt < 100) return m.value > 2.2;
+  m.lastAt = now;
+  try {
+    m.ctx.drawImage(canvas, 0, 0, 32, 18);
+  } catch {
+    return false;
+  }
+  const cur = m.ctx.getImageData(0, 0, 32, 18).data;
+  let diff = 0;
+  if (m.prev) {
+    for (let i = 0; i < cur.length; i += 4) {
+      diff += Math.abs(cur[i] - m.prev[i]) + Math.abs(cur[i + 1] - m.prev[i + 1]) + Math.abs(cur[i + 2] - m.prev[i + 2]);
+    }
+    diff /= (cur.length / 4) * 3;
+  }
+  m.prev = cur;
+  m.value = diff;
+  tracker.stats.motion = +diff.toFixed(2);
+  return diff > 2.2;
+}
+
+// Rebuild the detector on another delegate (e.g. GPU stopped working on some Intel/AMD
+// drivers in Electron, or the GPU path silently returns nothing on camera frames).
+async function switchHandDelegate(delegate, opts = {}) {
+  if (tracker.switching) return;
+  tracker.switching = true;
+  try {
+    const old = tracker.landmarker;
+    tracker.landmarker = null;
+    tracker.modelPromise = null;
+    try { if (old && typeof old.close === 'function') old.close(); } catch { /* ignore */ }
+    tracker.delegate = delegate;
+    tracker.stats.delegate = delegate;
+    await loadModel(); // falls back to CPU by itself if a GPU model cannot be created
+    const st = tracker.stats;
+    st.detects = 0;
+    st.errors = 0;
+    st.errStreak = 0;
+    st.lastResultAt = 0;
+    console.warn('[jarvis] hand delegate now:', tracker.delegate, opts.reason || '');
+    if (state.camLive && !state.modelReady) state.modelReady = true;
+    if (state.camLive) setStatus('live', 'JARVIS OS · Готов съм');
+    updateCamInfo();
+  } catch (e) {
+    tracker.stats.lastError = 'delegate ' + delegate + ' failed: ' + ((e && e.message) || e);
+    console.warn('[jarvis] delegate switch failed', e);
+  } finally {
+    tracker.switching = false;
+  }
+}
+
+function switchHandToCpu(opts = {}) {
+  tracker.cpuTrial = !!(opts && opts.trial);
+  tracker.cpuTrialAt = tracker.cpuTrial ? performance.now() : 0;
+  if (!tracker.cpuTrial) tracker.cpuTriedAt = performance.now();
+  return switchHandDelegate('CPU', { reason: opts.reason || 'GPU failed -> CPU' });
+}
+
+function handDiag() {
+  const v = els.cam || {};
+  const now = performance.now();
+  const st = tracker.stats;
+  return {
+    camLive: !!state.camLive,
+    modelReady: !!state.modelReady,
+    delegate: tracker.delegate,
+    switching: !!tracker.switching,
+    modelLoads: st.modelLoads,
+    videoReady: !!tracker.videoReady,
+    readyState: v.readyState || 0,
+    vw: v.videoWidth || 0,
+    vh: v.videoHeight || 0,
+    paused: !!v.paused,
+    ended: !!v.ended,
+    t: +((v.currentTime || 0).toFixed(2)),
+    detects: st.detects,
+    results: st.results,
+    errors: st.errors,
+    errStreak: st.errStreak,
+    lastError: st.lastError,
+    lastDetectMs: st.lastDetectMs,
+    motion: st.motion,
+    cpuTrial: !!tracker.cpuTrial,
+    lastResultAgo: st.lastResultAt ? Math.round(now - st.lastResultAt) : -1,
+    lastLms: st.lastLms,
+    handActive: !!hand.active,
+    opacity: +hand.opacity.toFixed(2),
+    hasCursor: !!hand.hasCursor,
+    cur: { x: Math.round(hand.cur.x), y: Math.round(hand.cur.y) },
+    lastSeenAgo: hand.lastSeen ? Math.round(now - hand.lastSeen) : -1,
+    mode: state.mode,
+  };
 }
 
 function setStatus(kind, text) {
@@ -2311,27 +2473,17 @@ async function startCamera() {
         }
       } catch { /* ignore */ }
     }
-    try { await els.cam.play(); } catch { /* autoplay */ }
+    // playback must not block the model load (play() can resolve slowly on some camera drivers)
+    try {
+      const pp = els.cam.play();
+      if (pp && typeof pp.catch === 'function') pp.catch(() => {});
+    } catch { /* autoplay */ }
     document.body.classList.add('cam-live');
     setStatus('live', 'JARVIS OS · Камерата е включена');
     listCameras().catch(() => {});
 
-    loadModel()
-      .then(() => {
-        if (state.camLive) setStatus('live', 'JARVIS OS · Готов съм');
-        updateCamInfo();
-      })
-      .catch((err) => {
-        console.warn('model error', err);
-        setStatus('err', 'JARVIS OS · Моделът не се зареди');
-        updateCamInfo();
-        showIsland({
-          title: 'JARVIS',
-          msg: 'Не успях да заредя модела за ръце. Можеш да управляваш с мишката.',
-          error: true,
-          dur: 4200,
-        });
-      });
+    tracker.modelRetries = 0;
+    startHandModel();
     updateCamInfo();
   } catch (err) {
     console.warn('camera error', err);
@@ -2349,6 +2501,45 @@ async function startCamera() {
   }
 }
 
+function startHandModel() {
+  clearTimeout(tracker.modelRetryTimer);
+  tracker.modelRetryTimer = 0;
+  if (!state.camLive || tracker.landmarker || tracker.switching) return;
+  loadModel()
+    .then(() => {
+      tracker.modelRetries = 0;
+      if (state.camLive) setStatus('live', 'JARVIS OS · Готов съм');
+      updateCamInfo();
+    })
+    .catch((err) => {
+      console.warn('model error', err);
+      tracker.stats.lastError = 'model: ' + ((err && err.message) || err);
+      setStatus('err', 'JARVIS OS · Моделът не се зареди');
+      updateCamInfo();
+      tracker.modelRetries++;
+      if (tracker.modelRetries <= 6) {
+        tracker.modelRetryTimer = setTimeout(() => {
+          if (state.camLive) startHandModel(); else updateCamInfo();
+        }, 2500);
+        if (tracker.modelRetries === 1) {
+          showIsland({
+            title: 'JARVIS',
+            msg: 'Моделът за ръце се зарежда отново… Можеш да управляваш и с мишката.',
+            error: true,
+            dur: 3000,
+          });
+        }
+      } else {
+        showIsland({
+          title: 'JARVIS',
+          msg: 'Не успях да заредя модела за ръце. Можеш да управляваш с мишката.',
+          error: true,
+          dur: 4200,
+        });
+      }
+    });
+}
+
 function updateCamInfo() {
   if (!els.setCamInfo) return;
   const cams = state.camDevices || [];
@@ -2356,9 +2547,13 @@ function updateCamInfo() {
   const virtual = cams.filter((c) => c.virtual);
   const active = tracker.activeTrack && tracker.stream ? tracker.activeTrack.label : '';
   if (state.camLive) {
-    els.setCamInfo.textContent = state.modelReady
-      ? `Свързана: ${active || 'камера'} · моделът за ръце е зареден.`
-      : `Свързана: ${active || 'камера'} · зареждам модела за ръце...`;
+    if (!state.modelReady) {
+      els.setCamInfo.textContent = `Свързана: ${active || 'камера'} · зареждам модела за ръце...`;
+    } else {
+      const handSeen = tracker.stats.results > 0 && performance.now() - tracker.stats.lastResultAt < 1600;
+      const dev = tracker.delegate === 'CPU' ? 'CPU' : 'GPU';
+      els.setCamInfo.textContent = `Свързана: ${active || 'камера'} · моделът за ръце работи (${dev}) · ${handSeen ? 'ръката е открита ✓' : 'чакам ръка в кадър...'}`;
+    }
   } else if (physical.length === 0 && virtual.length > 0) {
     els.setCamInfo.textContent = `Няма открита физическа камера. Виждам само виртуални: ${virtual.map((c) => c.label).join(', ')}. Включи USB камерата или я избери ръчно по-горе.`;
   } else if (!cams.length) {
@@ -2499,7 +2694,9 @@ function analyzeLandmarks(lm, ar, pair, cursorTip) {
 function processDetection(res, now) {
   const hands = res && res.landmarks ? res.landmarks : [];
   if (!hands.length) {
-    hand.landmarks = null;
+    // short grace: keep the last landmarks for a few frames so one missed detection
+    // does not make the cursor blink or freeze; drop the hand after ~0.2s
+    if (hand.landmarks && now - hand.lastSeen > 150) hand.landmarks = null;
     return;
   }
   let lm = hands[0];
@@ -2514,6 +2711,9 @@ function processDetection(res, now) {
   }
   hand.landmarks = lm;
   hand.lastSeen = now;
+  tracker.stats.results++;
+  tracker.stats.lastResultAt = now;
+  tracker.stats.lastLms = lm.length;
 }
 
 function classifyGesture(ext, pinching) {
@@ -2628,8 +2828,13 @@ function processHand(now, dt) {
   } else {
     const base = state.settings.smooth;
     const a = 1 - Math.pow(1 - base, dt / 16.667);
-    hand.cur.x += (tx - hand.cur.x) * a;
-    hand.cur.y += (ty - hand.cur.y) * a;
+    const dx = tx - hand.cur.x;
+    const dy = ty - hand.cur.y;
+    const dist = Math.hypot(dx, dy);
+    // fast finger sweeps catch up quickly, small hand jitter stays silky smooth
+    const k = Math.min(0.92, dist > W * 0.035 ? a * 2.1 : a);
+    hand.cur.x += dx * k;
+    hand.cur.y += dy * k;
     hand.cur.x = clamp(hand.cur.x, 2, W - 2);
     hand.cur.y = clamp(hand.cur.y, 2, H - 2);
   }
@@ -3202,18 +3407,65 @@ function tick(now) {
     // run hand detection once per new camera frame (skipped in script-driven simulation mode)
     if (!SIM && tracker.landmarker && tracker.videoReady && state.camLive) {
       const v = els.cam;
+      // self-heal: if the feed stalls/pauses, ask it to play again (max once per 1.5s)
+      if (v.paused && v.readyState >= 2 && now - (tracker.lastPlayKick || 0) > 1500) {
+        tracker.lastPlayKick = now;
+        try {
+          const pp = v.play();
+          if (pp && typeof pp.catch === 'function') pp.catch(() => {});
+        } catch { /* ignore */ }
+      }
       if (v.readyState >= 2 && v.videoWidth > 0 && v.currentTime !== lastVideoTime) {
         lastVideoTime = v.currentTime;
-        try {
-          const res = tracker.landmarker.detectForVideo(v, performance.now());
-          processDetection(res, now);
-        } catch (e) { /* transient errors are fine */ }
+        const frame = grabHandFrame(v);
+        if (frame) {
+          const tDet = performance.now();
+          try {
+            const res = tracker.landmarker.detectForVideo(frame, tDet);
+            const st = tracker.stats;
+            st.detects++;
+            st.errStreak = 0;
+            st.lastDetectMs = Math.round(performance.now() - tDet);
+            processDetection(res, now);
+            if (tracker.delegate === 'GPU' && !tracker.cpuTrial && st.results === 0 && st.detects >= 100) {
+              // moving scene + ~100 analysed frames + zero hands: the GPU path may be returning
+              // empty results for camera frames on this driver -> try the CPU delegate once
+              if (now - tracker.cpuTriedAt > 120000 && frameMotion(frame, now)) {
+                tracker.cpuTriedAt = now;
+                switchHandToCpu({ trial: true, reason: 'GPU silent on moving scene -> CPU trial' });
+              }
+            } else if (tracker.delegate === 'CPU' && tracker.cpuTrial) {
+              if (st.results > 0) {
+                tracker.cpuTrial = false; // CPU sees the hand -> stay on CPU
+                console.warn('[jarvis] CPU delegate finds hands, staying on CPU');
+              } else if (st.detects >= 90 && now - tracker.cpuTrialAt > 9000) {
+                tracker.cpuTrial = false;
+                tracker.cpuTriedAt = now;
+                console.warn('[jarvis] CPU trial found no hands, back to GPU');
+                switchHandDelegate('GPU', { reason: 'CPU trial ended' });
+              }
+            }
+          } catch (e) {
+            const st = tracker.stats;
+            st.errors++;
+            st.errStreak++;
+            st.lastError = String((e && e.message) || e).slice(0, 240);
+            // GPU delegate can die mid-stream (driver / WebGL context) -> rebuild on CPU automatically
+            if (st.errStreak >= 3 && tracker.delegate !== 'CPU') switchHandToCpu({ reason: 'GPU detect error' });
+          }
+        }
       }
     }
     processHand(now, dt);
   }
 
-  if (state.mode === 'settings') updatePinchMeter(now);
+  if (state.mode === 'settings') {
+    updatePinchMeter(now);
+    if (now - (hand._camInfoAt || 0) > 500) {
+      hand._camInfoAt = now;
+      updateCamInfo();
+    }
+  }
   if (state.mode === 'clip') syncClipCtrl(now);
   else if (!UI_MOUSE && state.mode === 'home' && hand.hasCursor && (now - hand.lastSeen) < 420 && hand.cur.y > innerHeight * 0.82) wakeChrome(2600);
   drawFx(now, dt);
@@ -3518,6 +3770,9 @@ window.__jarvis = {
     clipGoto(i) { clipState.scene = ((i % CLIP_SCENES.length) + CLIP_SCENES.length) % CLIP_SCENES.length; clipState.playing = false; renderClipScene(); },
     get clipScene() { return clipState.scene; },
     get clipCtrlShown() { return clipState.ctrlShown; },
+    handDiag,
+    switchHandToCpu,
+    retryModel() { tracker.modelRetries = 0; startHandModel(); },
   },
 };
 
