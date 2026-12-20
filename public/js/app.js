@@ -41,18 +41,12 @@ const state = {
   windows: [],
   windowsLoaded: false,
   runningExes: new Set(),
-  mode: 'home', // home | library | workspace | settings
-  libTab: 'apps', // apps
+  mode: 'home', // home | library | settings
+  libTab: 'apps', // apps | windows
   libPage: 0,
   winPage: 0,
   search: '',
   kbEl: null,
-  // "Прозорци" workspace: browser-like tabs for web pages and running programs
-  tabs: [],
-  activeTabId: null,
-  tabSeq: 1,
-  wsNewTabOpen: false,
-  thumbOk: null,
   launching: false,
   cooldownUntil: 0,
   overlayBusyUntil: 0,
@@ -82,9 +76,6 @@ function cacheEls() {
     'libSearch', 'libSearchClear',
     'desktopBg', 'desktopDim', 'setBgName', 'bgFile', 'bgPickBtn', 'bgClearBtn', 'setBgDim', 'outBgDim', 'setBgBlur', 'outBgBlur', 'setAutostart',
     'fx', 'launchLayer', 'flash', 'camError', 'camErrorTitle', 'camErrorText', 'camRetry', 'camDismiss', 'boot', 'bootSub',
-    'workspace', 'wsTopline', 'wsTabs', 'wsWebviews', 'wsStage', 'wsPreview', 'wsPreviewIcon', 'wsPreviewTitle', 'wsPreviewSub',
-    'wsPreviewBody', 'wsThumbSlot', 'wsThumbFallback', 'wsThumbHit', 'wsPreviewMsg', 'wsPreviewMsgText', 'wsRelaunch',
-    'wsEmpty', 'wsEmptyChips', 'wsNewTabBox', 'newTabInput', 'wsNewTabChips', 'wsTabList', 'wsCount', 'wsChips', 'wsSubMeta', 'wsSubText',
   ];
   for (const id of ids) els[id] = document.getElementById(id);
 }
@@ -383,11 +374,6 @@ function refreshTargets() {
   const list = [];
   document.querySelectorAll('.hit').forEach((el) => {
     if (el.closest('.hidden')) return;
-    // only the currently visible screen is clickable (home is faded behind overlays, workspace panels cover it)
-    if (el.closest('#home') && state.mode !== 'home') return;
-    if (el.closest('#library') && state.mode !== 'library') return;
-    if (el.closest('#workspace') && state.mode !== 'workspace') return;
-    if (el.closest('#settings') && state.mode !== 'settings') return;
     if (el.classList.contains('disabled')) return;
     if (el.getAttribute('aria-disabled') === 'true') return;
     const cs = getComputedStyle(el);
@@ -407,7 +393,6 @@ function refreshTargets() {
       hwnd: ds.hwnd || '',
       dir: Number(ds.dir || 0),
       tab: ds.tab || '',
-      url: ds.url || '',
       label: ds.label || '',
       sub: ds.sub || '',
     };
@@ -612,68 +597,6 @@ function performAction(t, source) {
       if (window.jarvisShell && typeof window.jarvisShell.minimize === 'function') window.jarvisShell.minimize();
       break;
     }
-    case 'open-workspace': {
-      toggleWorkspace();
-      break;
-    }
-    case 'ws-tab': {
-      activateTab(t.id);
-      break;
-    }
-    case 'ws-close': {
-      closeTab(t.id);
-      break;
-    }
-    case 'ws-newtab': {
-      openNewTabBox();
-      break;
-    }
-    case 'ws-newtabclose': {
-      closeNewTabBox();
-      break;
-    }
-    case 'ws-newtabgo': {
-      openNewTabFromInput();
-      break;
-    }
-    case 'ws-openurl': {
-      openWebTab(t.url, t.label || '');
-      break;
-    }
-    case 'ws-focus': {
-      const tabF = activeTab();
-      if (tabF && tabF.type === 'app') focusAppTab(tabF);
-      break;
-    }
-    case 'ws-min': {
-      const tabM = activeTab();
-      if (tabM && tabM.type === 'app' && tabM.hwnd) {
-        postJson('/api/window', { action: 'minimize', hwnd: String(tabM.hwnd) }).catch(() => {});
-        sfx.tick();
-        setTimeout(() => refreshWindows(), 500);
-      }
-      break;
-    }
-    case 'ws-kill': {
-      const tabK = activeTab();
-      if (tabK && tabK.type === 'app') {
-        const hwndK = tabK.hwnd;
-        tabK.dead = true;
-        tabK.hwnd = '';
-        sfx.close();
-        if (state.mode === 'workspace') renderWorkspace();
-        if (hwndK) {
-          postJson('/api/window', { action: 'close', hwnd: String(hwndK) }).catch(() => {});
-          setTimeout(() => refreshWindows(), 600);
-        }
-      }
-      break;
-    }
-    case 'ws-relaunch': {
-      const tabR = activeTab();
-      if (tabR && tabR.type === 'app') relaunchAppTab(tabR);
-      break;
-    }
     default:
       break;
   }
@@ -694,24 +617,11 @@ function launchApp(app, el, source) {
   const now = performance.now();
   if (state.launching || now < state.cooldownUntil) return;
   if (!el) return;
-
-  // already open and alive as a tab -> just jump to it (like clicking its browser tab)
-  const existing = findAppTab(app.id);
-  if (existing && existing.hwnd && !existing.dead) {
-    state.activeTabId = existing.id;
-    sfx.tick();
-    if (state.mode !== 'workspace') openWorkspace(); else renderWorkspace();
-    return;
-  }
-
   state.launching = true;
   const rect = el.getBoundingClientRect();
   const st = styleOf(app);
   clearHover();
   sfx.launch();
-
-  const cx = innerWidth / 2;
-  const cy = innerHeight / 2;
 
   // flying clone
   const fly = document.createElement('div');
@@ -730,19 +640,21 @@ function launchApp(app, el, source) {
   const original = el.classList.contains('tile') ? el : el.querySelector('.tile');
   if (original) original.classList.add('lifting');
 
+  const cx = innerWidth / 2;
+  const cy = innerHeight / 2;
   const dx = cx - (rect.left + rect.width / 2);
   const dy = cy - (rect.top + rect.height / 2);
-  const big = Math.min(innerWidth, innerHeight) * 0.38;
+  const big = Math.min(innerWidth, innerHeight) * 0.44;
   const k = Math.max(2.0, big / Math.max(1, rect.width));
 
   const anim = fly.animate(
     [
       { transform: 'translate(0px, 0px) scale(1)', opacity: 1, offset: 0 },
       { transform: 'translate(0px, 0px) scale(1.2)', opacity: 1, offset: 0.14 },
-      { transform: `translate(${dx}px, ${dy}px) scale(${k})`, opacity: 1, offset: 0.6 },
+      { transform: `translate(${dx}px, ${dy}px) scale(${k})`, opacity: 1, offset: 0.62 },
       { transform: `translate(${dx}px, ${dy}px) scale(${k * 1.22})`, opacity: 0, offset: 1 },
     ],
-    { duration: 940, easing: 'cubic-bezier(.22,.82,.22,1)', fill: 'forwards' }
+    { duration: 980, easing: 'cubic-bezier(.22,.82,.22,1)', fill: 'forwards' }
   );
 
   const endFly = () => {
@@ -750,31 +662,18 @@ function launchApp(app, el, source) {
     if (original) original.classList.remove('lifting');
   };
   anim.onfinish = endFly;
-  setTimeout(endFly, 1150);
+  setTimeout(endFly, 1200);
 
   // ripple + flash + burst
   spawnRipple(rect.left + rect.width / 2, rect.top + rect.height / 2, 0.7);
   els.flash.animate(
     [{ opacity: 0 }, { opacity: 0.85, offset: 0.42 }, { opacity: 0 }],
-    { duration: 760, delay: 480, easing: 'ease-out' }
+    { duration: 760, delay: 500, easing: 'ease-out' }
   );
   setTimeout(() => {
     spawnBurst(cx, cy, 38);
     spawnRipple(cx, cy, 1.6);
-  }, 520);
-
-  // the app becomes a TAB in the "Прозорци" workspace (kept running, switchable with one click)
-  let tab = existing;
-  if (!tab) {
-    tab = { id: newTabId(), type: 'app', appId: app.id, title: app.name, icon: app.icon, hwnd: '', dead: false, starting: true };
-    state.tabs.push(tab);
-  } else {
-    tab.starting = true;
-    tab.dead = false;
-    tab.hwnd = '';
-  }
-  state.activeTabId = tab.id;
-  saveTabs();
+  }, 540);
 
   // notification (dynamic island)
   const q = quipFor(app);
@@ -786,39 +685,17 @@ function launchApp(app, el, source) {
       pad: !!st.pad && !st.letter,
       bg: st.bg,
       letter: (app.name || '?').trim().charAt(0).toUpperCase(),
-      dur: 4200,
+      dur: 4400,
     });
-  }, 340);
+  }, 360);
 
-  // open the tabbed workspace inside the camera while the icon is flying
-  setTimeout(() => {
-    if (state.mode !== 'workspace') openWorkspace();
-    else renderWorkspace();
-  }, 430);
-
-  // real launch: the app keeps running behind the launcher; its live window is shown inside the tab
-  postJson('/api/launch', { id: app.id, embed: true })
-    .then((res) => {
-      tab = findAppTab(app.id) || tab;
-      tab.starting = false;
-      if (res && res.hwnd) {
-        tab.hwnd = String(res.hwnd);
-        tab.dead = false;
-      } else {
-        tab.hwnd = '';
-        tab.dead = true;
-      }
-      if (state.mode === 'workspace' && activeTab() && activeTab().id === tab.id) renderWorkspace();
-      setTimeout(() => refreshWindows(), 250);
-    })
+  // real launch
+  postJson('/api/launch', { id: app.id })
     .catch((err) => {
-      const cur = findAppTab(app.id);
-      if (cur) { cur.starting = false; cur.dead = true; cur.hwnd = ''; }
       sfx.error();
-      if (state.mode === 'workspace') renderWorkspace();
       showIsland({
         title: 'Грешка',
-        msg: `Не успях да стартирам ${app.name}: ${err.message || err}`,
+        msg: `Не успях да отворя ${app.name}: ${err.message || err}`,
         icon: st.letter ? '' : app.icon,
         pad: !!st.pad && !st.letter,
         bg: st.bg,
@@ -829,10 +706,10 @@ function launchApp(app, el, source) {
 
   setTimeout(() => {
     state.launching = false;
-    state.cooldownUntil = performance.now() + 450;
+    state.cooldownUntil = performance.now() + 550;
     setTimeout(() => refreshWindows(), 900);
     setTimeout(() => refreshWindows(), 2600);
-  }, 1000);
+  }, 1020);
 }
 
 // ------------------------------------------------------------ home
@@ -1031,14 +908,14 @@ function renderLibrary() {
 }
 
 function setLibTab(tab, opts = {}) {
-  if (tab === 'windows') { openWorkspace(); return; }
-  if (tab !== 'apps') return;
+  if (tab !== 'apps' && tab !== 'windows') return;
   if (state.libTab === tab && !opts.force) return;
   state.libTab = tab;
   if (opts.reset) setPage(tab, 0);
   sfx.tick();
   updateDock();
   renderLibrary();
+  if (tab === 'windows') refreshWindows(true);
 }
 
 function turnPage(dir) {
@@ -1138,487 +1015,6 @@ function kbTypeChar(ch) {
   setSearch(state.search + ch, true);
 }
 
-// ------------------------------------------------------------ "Прозорци" workspace (browser-like tabs inside the camera)
-
-const NEWS_SITES = [
-  { title: 'Google Новини', url: 'https://news.google.com/?hl=bg&gl=BG&ceid=BG:bg', letter: 'G', color: '#1a73e8' },
-  { title: 'BBC News', url: 'https://www.bbc.com/news', letter: 'B', color: '#b80000' },
-  { title: 'Нова', url: 'https://nova.bg', letter: 'Н', color: '#e2001a' },
-  { title: 'Дневник', url: 'https://www.dnevnik.bg', letter: 'Д', color: '#0a5db8' },
-  { title: 'Сега', url: 'https://www.segabg.com', letter: 'С', color: '#c8321e' },
-  { title: 'YouTube', url: 'https://www.youtube.com', letter: '▶', color: '#ff0033' },
-  { title: 'Google', url: 'https://www.google.com', letter: 'G', color: '#34a853' },
-  { title: 'Wikipedia', url: 'https://bg.wikipedia.org', letter: 'W', color: '#333333' },
-];
-const WEB_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
-const webviews = new Map(); // tabId -> { wrap, wv }
-
-function hostOf(url) {
-  try { return new URL(url).hostname.replace(/^www\./, ''); } catch { return ''; }
-}
-function colorFor(str) {
-  let h = 0;
-  const s = String(str || '');
-  for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0;
-  const palette = ['#2f6fed', '#0a8f6a', '#c2410c', '#7c3aed', '#be123c', '#0e7490', '#4d7c0f', '#b45309', '#4338ca', '#9d174d'];
-  return palette[h % palette.length];
-}
-function normUrl(url) {
-  let u = String(url || '').trim();
-  if (!u) return '';
-  if (!/^https?:\/\//i.test(u)) u = 'https://' + u;
-  try { return new URL(u).href; } catch { return ''; }
-}
-function newTabId() {
-  return 't' + (state.tabSeq++) + '_' + Date.now().toString(36);
-}
-function activeTab() {
-  return state.tabs.find((t) => t.id === state.activeTabId) || null;
-}
-function findAppTab(appId) {
-  return state.tabs.find((t) => t.type === 'app' && t.appId === appId) || null;
-}
-function findWebTab(url) {
-  const u = normUrl(url);
-  return state.tabs.find((t) => t.type === 'web' && normUrl(t.url) === u) || null;
-}
-
-function restoreTabs(raw) {
-  state.tabs = [];
-  state.tabSeq = 1;
-  for (const t of Array.isArray(raw) ? raw : []) {
-    if (!t || (t.type !== 'web' && t.type !== 'app')) continue;
-    if (t.type === 'app') {
-      const app = state.appsById.get(t.appId);
-      if (!app) continue;
-      state.tabs.push({ id: newTabId(), type: 'app', appId: app.id, title: app.name, icon: app.icon, hwnd: '', dead: false, starting: true });
-    } else if (t.type === 'web' && /^https?:\/\//i.test(t.url || '')) {
-      state.tabs.push({ id: newTabId(), type: 'web', title: String(t.title || hostOf(t.url) || 'Нов таб').slice(0, 160), url: t.url, loading: true });
-    }
-    if (state.tabs.length >= 20) break;
-  }
-  state.activeTabId = state.tabs.length ? state.tabs[state.tabs.length - 1].id : null;
-}
-
-function tabsSnapshot() {
-  return state.tabs.map((t) => (t.type === 'app'
-    ? { type: 'app', title: t.title, appId: t.appId }
-    : { type: 'web', title: t.title, url: t.url }));
-}
-let saveTabsTimer = 0;
-function saveTabs() {
-  clearTimeout(saveTabsTimer);
-  saveTabsTimer = setTimeout(() => {
-    postJson('/api/config', { tabs: tabsSnapshot() }).catch(() => {});
-  }, 450);
-}
-
-function tabFavHTML(tab, cls) {
-  if (tab.type === 'app') {
-    const app = state.appsById.get(tab.appId);
-    const st = app ? styleOf(app) : null;
-    if (app && app.icon && st && !st.letter) {
-      return `<span class="${cls}${st.dark ? ' dark' : ''}"><img src="${esc(app.icon)}" alt=""></span>`;
-    }
-    const ch = esc(((app && app.name) || tab.title || '?').trim().charAt(0).toUpperCase());
-    return `<span class="${cls} dark">${ch}</span>`;
-  }
-  const host = hostOf(tab.url || '');
-  const letter = esc((host.replace(/^www\./, '').charAt(0) || 'W').toUpperCase());
-  return `<span class="${cls}" style="background:${colorFor(host)};color:#fff">${letter}</span>`;
-}
-
-function tabTabHTML(t, active) {
-  return `<button class="ws-tab hit${active ? ' active' : ''}" data-action="ws-tab" data-id="${esc(t.id)}" data-label="${esc(t.type === 'app' ? 'Към таба: ' + t.title : t.title)}" role="tab" aria-selected="${active ? 'true' : 'false'}" title="${esc(t.title)}">` +
-    tabFavHTML(t, 'ws-fav') +
-    `<span class="ws-tab-title">${esc(t.title || 'Таб')}</span>` +
-    `<span class="ws-tab-x hit" data-action="ws-close" data-id="${esc(t.id)}" data-label="Затвори таба" role="button" aria-label="Затвори таба">✕</span>` +
-    `</button>`;
-}
-
-function tabCardHTML(t, active) {
-  const isApp = t.type === 'app';
-  const alive = isApp && !!t.hwnd && !t.dead;
-  const sub = isApp
-    ? (t.starting ? 'стартира…' : alive ? 'програма · работи' : 'не работи · клик за отваряне')
-    : (t.loading ? 'зарежда…' : hostOf(t.url) || 'уеб таб');
-  const deadCls = isApp && !alive && !t.starting ? ' dead' : '';
-  return `<div class="ws-card hit${active ? ' active' : ''}" data-action="ws-tab" data-id="${esc(t.id)}" data-label="${esc(t.title || 'Таб')}" role="button" tabindex="0">` +
-    tabFavHTML(t, 'ws-card-ico') +
-    `<div class="ws-card-meta"><div class="ws-card-title">${esc(t.title || 'Таб')}</div><div class="ws-card-sub${deadCls}">${esc(sub)}</div></div>` +
-    `<span class="ws-card-x hit" data-action="ws-close" data-id="${esc(t.id)}" data-label="Затвори таба" role="button" aria-label="Затвори таба">✕</span>` +
-    `</div>`;
-}
-
-function buildChips() {
-  const html = NEWS_SITES.map((s) => `<button class="ws-chip hit" data-action="ws-openurl" data-url="${esc(s.url)}" data-title="${esc(s.title)}" data-label="${esc(s.title)}"><span class="cico" style="background:${s.color}">${esc(s.letter)}</span><span>${esc(s.title)}</span></button>`).join('');
-  for (const id of ['wsChips', 'wsEmptyChips', 'wsNewTabChips']) {
-    const el = els[id];
-    if (el) el.innerHTML = html;
-  }
-}
-
-function ensureWebview(tab) {
-  if (!tab || tab.type !== 'web') return null;
-  if (webviews.has(tab.id)) return webviews.get(tab.id);
-  if (!els.wsWebviews) return null;
-  const wrap = document.createElement('div');
-  wrap.className = 'wv-wrap';
-  wrap.dataset.tabid = tab.id;
-  const wv = document.createElement('webview');
-  wv.setAttribute('src', tab.url);
-  wv.setAttribute('partition', 'persist:jarvis-web');
-  wv.setAttribute('useragent', WEB_UA);
-  wv.setAttribute('webpreferences', 'contextIsolation=yes, nodeIntegration=no');
-  let titleTimer = 0;
-  wv.addEventListener('page-title-updated', (e) => {
-    const t = e && e.title ? String(e.title) : '';
-    if (!t) return;
-    tab.title = t.slice(0, 160);
-    clearTimeout(titleTimer);
-    titleTimer = setTimeout(() => {
-      if (state.mode === 'workspace') renderWorkspace();
-      saveTabs();
-    }, 180);
-  });
-  wv.addEventListener('did-start-loading', () => {
-    tab.loading = true;
-    if (state.mode === 'workspace' && activeTab() && activeTab().id === tab.id) updateCaption(tab);
-  });
-  wv.addEventListener('did-stop-loading', () => {
-    tab.loading = false;
-    if (state.mode === 'workspace' && activeTab() && activeTab().id === tab.id) renderWorkspace();
-  });
-  wv.addEventListener('did-navigate', (e) => {
-    if (e && e.url) {
-      tab.url = e.url;
-      saveTabs();
-      if (state.mode === 'workspace' && activeTab() && activeTab().id === tab.id) renderWorkspace();
-    }
-  });
-  wv.addEventListener('did-fail-load', (e) => {
-    if (e && e.errorCode !== -3) {
-      tab.loading = false;
-      if (state.mode === 'workspace' && activeTab() && activeTab().id === tab.id) updateCaption(tab);
-    }
-  });
-  wrap.appendChild(wv);
-  els.wsWebviews.appendChild(wrap);
-  const ref = { wrap, wv };
-  webviews.set(tab.id, ref);
-  return ref;
-}
-
-function destroyWebview(id) {
-  const ref = webviews.get(id);
-  if (!ref) return;
-  try { ref.wrap.remove(); } catch { /* ignore */ }
-  webviews.delete(id);
-}
-
-function syncWebviewVisibility(act) {
-  for (const [id, ref] of webviews) {
-    ref.wrap.classList.toggle('active', !!(act && act.type === 'web' && act.id === id));
-  }
-}
-
-function tabAlive(tab) {
-  return !!(tab && tab.type === 'app' && tab.hwnd && !tab.dead);
-}
-
-function updateCaption(act) {
-  if (!els.wsSubMeta || !els.wsSubText) return;
-  if (!act) {
-    els.wsSubMeta.textContent = 'JARVIS OS / ПРОЗОРЦИ';
-    els.wsSubText.textContent = 'Отвори новина, сайт или програма — всичко остава като таб и работи, докато сменяш.';
-    return;
-  }
-  const idx = state.tabs.findIndex((t) => t.id === act.id) + 1;
-  if (act.type === 'web') {
-    els.wsSubMeta.textContent = `ТАБ ${String(idx).padStart(2, '0')} / ${hostOf(act.url).toUpperCase()} / УЕБ ТАБ`;
-    els.wsSubText.textContent = `${act.title || hostOf(act.url)}${act.loading ? ' — зарежда…' : ''}`;
-  } else {
-    els.wsSubMeta.textContent = `ТАБ ${String(idx).padStart(2, '0')} / ${String(act.title || '').toUpperCase()} / ПРОГРАМА`;
-    if (act.starting) els.wsSubText.textContent = `„${act.title}“ стартира…`;
-    else if (tabAlive(act)) els.wsSubText.textContent = `„${act.title}“ работи в таб. Клик върху прозореца го отваря отпред — или просто смени таба.`;
-    else els.wsSubText.textContent = `„${act.title}“ не работи. Натисни „Стартирай отново“ и ще продължи в същия таб.`;
-  }
-}
-
-function updatePreviewHeaderAndState(tab) {
-  const app = state.appsById.get(tab.appId);
-  const alive = tabAlive(tab);
-  if (els.wsPreviewIcon) els.wsPreviewIcon.innerHTML = tabFavHTML(tab, 'ws-fav');
-  if (els.wsPreviewTitle) els.wsPreviewTitle.textContent = tab.title || (app && app.name) || 'Програма';
-  if (els.wsPreviewSub) {
-    els.wsPreviewSub.textContent = tab.starting ? 'стартира…' : alive ? 'работи в таб · клик върху прозореца го отваря' : 'не работи в момента';
-  }
-  if (els.wsThumbFallback) {
-    const st = app ? styleOf(app) : null;
-    const iconHtml = app && app.icon && st && !st.letter ? `<img src="${esc(app.icon)}" alt="">` : '';
-    let text = 'Живият изглед на прозореца се показва тук';
-    if (tab.starting) text = 'Стартирам програмата…';
-    else if (!alive) text = 'Прозорецът не работи';
-    els.wsThumbFallback.innerHTML = `${iconHtml}<span>${esc(text)}</span>`;
-  }
-  const showMsg = !alive && !tab.starting;
-  if (els.wsPreviewMsg) els.wsPreviewMsg.classList.toggle('hidden', !showMsg);
-  if (showMsg && els.wsPreviewMsgText) {
-    els.wsPreviewMsgText.textContent = `„${tab.title}“ не работи в момента. Стартирай я отново — ще продължи в същия таб.`;
-  }
-  if (els.wsThumbHit) els.wsThumbHit.classList.toggle('hidden', !alive);
-  if (els.wsRelaunch) els.wsRelaunch.classList.toggle('hidden', !!tab.starting);
-  if (els.wsPreview) els.wsPreview.classList.toggle('no-live', !alive);
-}
-
-function renderWorkspace() {
-  if (!els.workspace) return;
-  if (state.mode !== 'workspace') { clearThumb(); return; }
-  if (!state.tabs.length) state.activeTabId = null;
-  let act = activeTab();
-  if (!act && state.tabs.length) { act = state.tabs[0]; state.activeTabId = act.id; }
-
-  if (els.wsTopline) els.wsTopline.textContent = act ? `JARVIS / ПРОЗОРЦИ / ${String(act.title || '').toUpperCase()}` : 'JARVIS / ПРОЗОРЦИ';
-
-  if (els.wsTabs) {
-    els.wsTabs.innerHTML = state.tabs.map((t) => tabTabHTML(t, !!act && t.id === act.id)).join('') +
-      '<button class="ws-newtab hit" data-action="ws-newtab" data-label="Нов таб" aria-label="Нов таб" title="Нов таб">+</button>';
-  }
-  if (els.wsCount) els.wsCount.textContent = state.tabs.length ? String(state.tabs.length) : '';
-  if (els.wsTabList) {
-    els.wsTabList.innerHTML = state.tabs.length
-      ? state.tabs.map((t) => tabCardHTML(t, !!act && t.id === act.id)).join('')
-      : '<div class="ws-tablist-empty">Още няма отворени табове. Натисни „+“ или избери новина отдолу.</div>';
-  }
-
-  const empty = state.tabs.length === 0;
-  if (els.wsEmpty) els.wsEmpty.classList.toggle('hidden', !empty);
-  const isApp = !!act && act.type === 'app';
-  if (els.wsPreview) els.wsPreview.classList.toggle('hidden', !isApp);
-  if (!empty && act && act.type === 'web') ensureWebview(act);
-  syncWebviewVisibility(act);
-  if (isApp) updatePreviewHeaderAndState(act);
-  updateCaption(act);
-
-  if (isApp) scheduleThumbSoon(); else clearThumb();
-  requestAnimationFrame(refreshTargets);
-  setTimeout(refreshTargets, 280);
-}
-
-function activateTab(id) {
-  if (!state.tabs.some((t) => t.id === id)) return;
-  if (state.mode !== 'workspace') { state.activeTabId = id; openWorkspace(); return; }
-  state.activeTabId = id;
-  closeNewTabBox();
-  sfx.tick();
-  renderWorkspace();
-}
-
-function closeTab(id) {
-  const idx = state.tabs.findIndex((t) => t.id === id);
-  if (idx < 0) return;
-  destroyWebview(id);
-  const wasActive = state.activeTabId === id;
-  state.tabs.splice(idx, 1);
-  if (wasActive) state.activeTabId = state.tabs.length ? state.tabs[Math.max(0, idx - 1)].id : null;
-  sfx.close();
-  saveTabs();
-  if (state.mode === 'workspace') renderWorkspace();
-}
-
-function switchTabBy(dir) {
-  if (!state.tabs.length) return;
-  const idx = state.tabs.findIndex((t) => t.id === state.activeTabId);
-  const next = (idx + dir + state.tabs.length) % state.tabs.length;
-  activateTab(state.tabs[next].id);
-}
-
-function openWebTab(url, title) {
-  const clean = normUrl(url);
-  if (!/^https?:\/\//i.test(clean)) return;
-  const existing = findWebTab(clean);
-  if (existing) { activateTab(existing.id); return; }
-  if (state.tabs.length >= 20) {
-    showIsland({ title: 'Прозорци', msg: 'Достигнат е максимумът от 20 таба. Затвори някой таб.', error: true, dur: 3200 });
-    return;
-  }
-  const tab = { id: newTabId(), type: 'web', title: String(title || hostOf(clean) || 'Нов таб').slice(0, 160), url: clean, loading: true };
-  state.tabs.push(tab);
-  state.activeTabId = tab.id;
-  closeNewTabBox();
-  saveTabs();
-  sfx.page();
-  if (state.mode !== 'workspace') openWorkspace(); else renderWorkspace();
-}
-
-function openNewTabBox() {
-  state.wsNewTabOpen = true;
-  if (els.wsNewTabBox) els.wsNewTabBox.classList.remove('hidden');
-  if (els.newTabInput) {
-    els.newTabInput.value = '';
-    setTimeout(() => { try { els.newTabInput.focus({ preventScroll: true }); } catch { /* ignore */ } }, 40);
-  }
-  sfx.tick();
-  setTimeout(refreshTargets, 60);
-}
-
-function closeNewTabBox() {
-  if (!state.wsNewTabOpen) return;
-  state.wsNewTabOpen = false;
-  if (els.wsNewTabBox) els.wsNewTabBox.classList.add('hidden');
-  if (els.newTabInput) els.newTabInput.blur();
-  setTimeout(refreshTargets, 60);
-}
-
-function openNewTabFromInput() {
-  const inp = els.newTabInput;
-  if (!inp) return;
-  const raw = String(inp.value || '').trim();
-  if (!raw) return;
-  const looksUrl = /^https?:\/\//i.test(raw) || (/^[\w-]+(\.[\w-]+)+(\/[^\s]*)?$/i.test(raw) && !/\s/.test(raw));
-  let url = '';
-  let title = '';
-  if (looksUrl) {
-    url = normUrl(raw);
-    title = hostOf(url);
-  } else {
-    url = 'https://www.google.com/search?q=' + encodeURIComponent(raw) + '&hl=bg';
-    title = raw;
-  }
-  inp.value = '';
-  openWebTab(url, title);
-}
-
-async function focusAppTab(tab) {
-  if (!tab || tab.type !== 'app') return;
-  if (!tabAlive(tab)) { relaunchAppTab(tab); return; }
-  try {
-    await postJson('/api/window', { action: 'focus', hwnd: String(tab.hwnd) });
-    sfx.select();
-    showIsland({ title: tab.title, msg: 'Отворих прозореца отпред. Върни се с Alt+Tab или от лентата на Windows.', dur: 2600 });
-  } catch {
-    sfx.error();
-  }
-}
-
-async function relaunchAppTab(tab) {
-  if (!tab || tab.type !== 'app' || state.launching) return;
-  const app = state.appsById.get(tab.appId);
-  if (!app) return;
-  tab.starting = true;
-  tab.dead = false;
-  tab.hwnd = '';
-  if (state.mode === 'workspace') renderWorkspace();
-  sfx.launch();
-  try {
-    const res = await postJson('/api/launch', { id: app.id, embed: true });
-    tab.starting = false;
-    if (res && res.hwnd) {
-      tab.hwnd = String(res.hwnd);
-      tab.dead = false;
-    } else {
-      tab.hwnd = '';
-      tab.dead = true;
-    }
-    if (state.mode === 'workspace' && activeTab() && activeTab().id === tab.id) renderWorkspace();
-    setTimeout(() => refreshWindows(), 300);
-    setTimeout(() => refreshWindows(), 1600);
-  } catch (e) {
-    tab.starting = false;
-    tab.dead = true;
-    sfx.error();
-    showIsland({ title: 'Грешка', msg: `Не успях да стартирам ${app.name}: ${e.message || e}`, error: true, dur: 3600 });
-    if (state.mode === 'workspace') renderWorkspace();
-  }
-}
-
-function syncTabsWithWindows() {
-  let changed = false;
-  const wins = state.windows || [];
-  const used = new Set();
-  for (const t of state.tabs) {
-    if (t.type !== 'app') continue;
-    const app = state.appsById.get(t.appId);
-    let w = t.hwnd ? wins.find((x) => String(x.hwnd) === String(t.hwnd)) : null;
-    if (!w && app) {
-      const base = String(app.exe || '').replace(/\.exe$/i, '').toLowerCase();
-      if (base) {
-        w = wins.find((x) => String(x.exe || '').toLowerCase() === base && !used.has(String(x.hwnd))) || null;
-      } else {
-        const nm = String(app.name || '').toLowerCase();
-        w = wins.find((x) => {
-          const title = String(x.title || '').toLowerCase();
-          return String(x.exe || '') === '' && title.length > 1 && !used.has(String(x.hwnd)) &&
-            (title === nm || (nm.length >= 4 && title.includes(nm)) || (title.length >= 4 && nm.includes(title)));
-        }) || null;
-      }
-    }
-    const newHwnd = w ? String(w.hwnd) : '';
-    const wasStarting = !!t.starting;
-    if (w) used.add(newHwnd);
-    if (newHwnd !== String(t.hwnd || '') || !!t.dead !== !w || wasStarting) {
-      t.hwnd = newHwnd;
-      t.dead = !w;
-      t.starting = false;
-      changed = true;
-    }
-  }
-  if (changed && state.mode === 'workspace') renderWorkspace();
-}
-
-// live window thumbnails (DWM) inside the workspace
-let thumbTimer = 0;
-let lastThumbSyncAt = 0;
-function clearThumb() {
-  clearTimeout(thumbTimer);
-  postJson('/api/thumb/clear', {}).catch(() => {});
-}
-function scheduleThumbSoon() {
-  clearTimeout(thumbTimer);
-  thumbTimer = setTimeout(() => { syncThumbNow(); }, 70);
-}
-async function syncThumbNow() {
-  if (state.mode !== 'workspace') { postJson('/api/thumb/clear', {}).catch(() => {}); return; }
-  const tab = activeTab();
-  if (!tabAlive(tab) || !els.wsThumbSlot || !els.wsPreview || els.wsPreview.classList.contains('hidden')) {
-    postJson('/api/thumb/clear', {}).catch(() => {});
-    return;
-  }
-  const r = els.wsThumbSlot.getBoundingClientRect();
-  const dpr = window.devicePixelRatio || 1;
-  try {
-    const res = await postJson('/api/thumb', {
-      slot: 'main', hwnd: String(tab.hwnd),
-      x: Math.round(r.left * dpr), y: Math.round(r.top * dpr), w: Math.round(r.width * dpr), h: Math.round(r.height * dpr),
-      opacity: 255,
-    });
-    state.thumbOk = !!(res && res.ok);
-  } catch {
-    state.thumbOk = false;
-  }
-  els.wsPreview.classList.toggle('no-thumb', !state.thumbOk);
-}
-
-// gesture mode: a pinch over a web tab clicks the page at the cursor position
-function webviewAtCursor() {
-  const tab = activeTab();
-  if (!tab || tab.type !== 'web' || state.mode !== 'workspace') return null;
-  const ref = webviews.get(tab.id);
-  if (!ref) return null;
-  const r = ref.wrap.getBoundingClientRect();
-  const x = hand.cur.x, y = hand.cur.y;
-  if (x < r.left || x > r.right || y < r.top || y > r.bottom) return null;
-  return { tab, wv: ref.wv, x: x - r.left, y: y - r.top, cx: x, cy: y };
-}
-function webviewClickAt(hit) {
-  try {
-    const x = Math.round(hit.x), y = Math.round(hit.y);
-    hit.wv.sendInputEvent({ type: 'mouseMove', x, y });
-    hit.wv.sendInputEvent({ type: 'mouseDown', x, y, button: 'left', clickCount: 1 });
-    hit.wv.sendInputEvent({ type: 'mouseUp', x, y, button: 'left', clickCount: 1 });
-  } catch { /* ignore */ }
-}
-
 // ------------------------------------------------------------ overlays / modes
 
 function updateDock() {
@@ -1627,7 +1023,6 @@ function updateDock() {
     const tab = b.dataset.tab;
     let active = false;
     if (act === 'open-library') active = state.mode === 'library' && state.libTab === tab;
-    else if (act === 'open-workspace') active = state.mode === 'workspace';
     else if (act === 'open-settings') active = state.mode === 'settings';
     b.classList.toggle('active', active);
   });
@@ -1640,13 +1035,7 @@ function setMode(mode) {
   document.body.classList.toggle('overlay-open', overlay);
   els.scrim.classList.toggle('show', overlay);
   els.library.classList.toggle('hidden', mode !== 'library');
-  els.workspace.classList.toggle('hidden', mode !== 'workspace');
   els.settings.classList.toggle('hidden', mode !== 'settings');
-  document.body.classList.toggle('workspace-open', mode === 'workspace');
-  if (mode !== 'workspace') {
-    closeNewTabBox();
-    clearThumb();
-  }
   state.overlayBusyUntil = performance.now() + 420;
   clearHover();
   kbClear();
@@ -1656,15 +1045,19 @@ function setMode(mode) {
 }
 
 function openLibrary(tab = 'apps', opts = {}) {
-  if (tab === 'windows') { openWorkspace(); return; }
-  state.libTab = 'apps';
-  if (opts.reset) setPage('apps', 0);
+  if (tab !== 'apps' && tab !== 'windows') tab = 'apps';
+  const changedTab = state.libTab !== tab;
+  state.libTab = tab;
+  if (opts.reset) setPage(tab, 0);
   const wasHome = state.mode === 'home';
   setMode('library');
   updateDock();
   renderLibrary();
-  if (wasHome) sfx.page();
-  if (UI_MOUSE) {
+  if (wasHome || changedTab) sfx.page();
+  if (tab === 'windows') {
+    refreshWindows(true);
+    if (els.libSearch) els.libSearch.blur();
+  } else if (UI_MOUSE) {
     // ready to type a program name right away
     setTimeout(() => {
       try {
@@ -1691,31 +1084,13 @@ function closeOverlay() {
 }
 
 function toggleLibrary(tab) {
-  if (state.mode === 'library') closeOverlay();
-  else openLibrary(tab || 'apps', { reset: true });
+  if (state.mode === 'library' && state.libTab === tab) closeOverlay();
+  else openLibrary(tab, { reset: state.mode !== 'library' });
 }
 
 function toggleSettings() {
   if (state.mode === 'settings') closeOverlay();
   else openSettings();
-}
-
-function openWorkspace() {
-  state.libTab = 'apps';
-  if (state.mode !== 'workspace') {
-    setMode('workspace');
-    updateDock();
-    renderWorkspace();
-    refreshWindows();
-    sfx.page();
-  } else {
-    renderWorkspace();
-  }
-}
-
-function toggleWorkspace() {
-  if (state.mode === 'workspace') closeOverlay();
-  else openWorkspace();
 }
 
 // ------------------------------------------------------------ favourites & rescan
@@ -1813,19 +1188,25 @@ async function rescanApps(btnEl) {
 // ------------------------------------------------------------ windows
 
 let windowsBusy = false;
+let winSig = '';
 
-async function refreshWindows() {
+async function refreshWindows(forceRender = false) {
   if (windowsBusy) return;
   windowsBusy = true;
   try {
     const data = await api('/api/windows');
     const list = Array.isArray(data.windows) ? data.windows : [];
+    const sig = list.map((w) => `${w.hwnd}|${w.title}|${w.minimized ? 1 : 0}`).join('~');
     state.windows = list;
     state.windowsLoaded = true;
     state.runningExes = new Set(list.map((w) => String(w.exe || '').toLowerCase()));
     els.tabWinCount.textContent = String(list.length);
     updateRunningDots();
-    syncTabsWithWindows();
+    if (sig !== winSig || forceRender) {
+      winSig = sig;
+      clampPages();
+      if (state.mode === 'library' && state.libTab === 'windows' && !state.launching) renderLibrary();
+    }
   } catch { /* ignore */ }
   finally {
     windowsBusy = false;
@@ -2813,30 +2194,11 @@ function processHand(now, dt) {
           performAction(t, 'pinch');
           state.overlayBusyUntil = Math.max(state.overlayBusyUntil, now + 320);
         }
-      } else if (!hovered && !hand.pinchDwellStart) {
-        // pinch over a web tab (the page itself has no .hit targets): click the page at the cursor
-        const hit = webviewAtCursor();
-        if (hit) hand.pinchDwellStart = now;
-      } else if (!hovered) {
-        const hit = webviewAtCursor();
-        if (hit) {
-          if (now - hand.pinchDwellStart >= 120) {
-            hand.pinchActivated = true;
-            hand.pinchDwellStart = 0;
-            spawnRipple(hit.cx, hit.cy, 0.85);
-            sfx.select();
-            webviewClickAt(hit);
-            state.overlayBusyUntil = Math.max(state.overlayBusyUntil, now + 260);
-          }
-        } else {
-          hand.pinchDwellStart = 0;
-        }
       }
     }
   } else if (!hand.pinch) {
     hand.pinchTarget = null;
     hand.pinchActivated = false;
-    hand.pinchDwellStart = 0;
   }
 
   if (state.camLive) {
@@ -3297,10 +2659,6 @@ function tick(now) {
   }
 
   if (state.mode === 'settings') updatePinchMeter(now);
-  if (state.mode === 'workspace' && now - lastThumbSyncAt > 1200) {
-    lastThumbSyncAt = now;
-    syncThumbNow();
-  }
   drawFx(now, dt);
   requestAnimationFrame(tick);
 }
@@ -3335,7 +2693,6 @@ function bindEvents() {
       hwnd: hit.dataset.hwnd || '',
       dir: Number(hit.dataset.dir || 0),
       tab: hit.dataset.tab || '',
-      url: hit.dataset.url || '',
       label: hit.dataset.label || '',
       sub: hit.dataset.sub || '',
     };
@@ -3349,14 +2706,6 @@ function bindEvents() {
     const key = e.key;
     const tag = (e.target && e.target.tagName) || '';
     const isSearch = e.target && e.target.id === 'libSearch';
-    const isNewTabInput = e.target && e.target.id === 'newTabInput';
-
-    // "Нов таб" box in the workspace
-    if (isNewTabInput) {
-      if (key === 'Enter') { e.preventDefault(); openNewTabFromInput(); return; }
-      if (key === 'Escape') { e.preventDefault(); closeNewTabBox(); return; }
-      return;
-    }
 
     if (key === 'Escape') {
       e.preventDefault();
@@ -3421,32 +2770,11 @@ function bindEvents() {
       if (key === 'a' || key === 'A') { e.preventDefault(); setLibTab('apps'); return; }
     }
 
-    // shortcuts / workspace tabs / home navigation
+    // home / settings shortcuts
     if (key === 'a' || key === 'A') { e.preventDefault(); toggleLibrary('apps'); }
-    else if (key === 'w' || key === 'W') { e.preventDefault(); toggleWorkspace(); }
+    else if (key === 'w' || key === 'W') { e.preventDefault(); toggleLibrary('windows'); }
     else if (key === 's' || key === 'S') { e.preventDefault(); toggleSettings(); }
     else if (key === 'h' || key === 'H' || key === 'Home') { e.preventDefault(); closeOverlay(); }
-    else if (state.mode === 'workspace') {
-      if (key === 'ArrowLeft' || key === 'ArrowRight' || key === 'PageUp' || key === 'PageDown') {
-        e.preventDefault();
-        switchTabBy(key === 'ArrowLeft' || key === 'PageUp' ? -1 : 1);
-      } else if (/^[1-9]$/.test(key)) {
-        e.preventDefault();
-        const wt = state.tabs[Number(key) - 1];
-        if (wt) activateTab(wt.id);
-      } else if (key === 'n' || key === 'N' || key === '+' || key === '=') {
-        e.preventDefault();
-        openNewTabBox();
-      } else if (key === 'Delete') {
-        e.preventDefault();
-        const wt = activeTab();
-        if (wt) closeTab(wt.id);
-      } else if (key === 'Enter') {
-        e.preventDefault();
-        const wt = activeTab();
-        if (wt && wt.type === 'app') focusAppTab(wt);
-      }
-    }
     else if (UI_MOUSE && state.mode === 'home' && key.startsWith('Arrow')) {
       e.preventDefault();
       kbMoveHome(key === 'ArrowLeft' ? 'left' : key === 'ArrowRight' ? 'right' : key === 'ArrowUp' ? 'up' : 'down');
@@ -3489,7 +2817,6 @@ function bindEvents() {
     bindEvents._rz = setTimeout(() => {
       renderHome();
       if (state.mode === 'library') renderLibrary();
-      if (state.mode === 'workspace') { renderWorkspace(); scheduleThumbSoon(); }
       refreshTargets();
     }, 140);
   });
@@ -3535,7 +2862,6 @@ async function boot() {
     state.background = data.background || '';
     state.backgroundName = data.backgroundName || '';
     state.appsById = new Map(state.apps.map((a) => [a.id, a]));
-    restoreTabs(data.tabs || []);
   } catch (e) {
     setBoot('Няма връзка със сървъра. Стартирай JARVIS OS отново.');
   }
@@ -3543,7 +2869,6 @@ async function boot() {
   setBoot(`Зареждам икони (${state.apps.length} програми)...`);
   await analyzeIcons(state.apps);
 
-  buildChips();
   renderHome();
   syncSettingsUI();
   refreshTargets();
@@ -3608,17 +2933,6 @@ window.__jarvis = {
     openLibrary,
     closeOverlay,
     performAction,
-    openWorkspace,
-    openWebTab,
-    openNewTabBox,
-    activateTab,
-    closeTab,
-    renderWorkspace,
-    syncTabsWithWindows,
-    syncThumbNow,
-    launchApp,
-    get webviews() { return webviews; },
-    activateTabById(id) { activateTab(id); },
   },
 };
 

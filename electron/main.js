@@ -13,24 +13,6 @@ const fs = require('fs');
 const IS_DEV = !app.isPackaged;
 const TEST = process.env.JARVIS_TEST === '1';
 const ROOT = path.join(__dirname, '..');
-process.env.JARVIS_ELECTRON = '1'; // lets the backend know it runs inside Electron (embedded launch + live app thumbnails)
-
-// sandboxed web pages opened as tabs in the "Прозорци" workspace
-app.on('web-contents-created', (event, contents) => {
-  try {
-    if (contents.getType() === 'webview') {
-      contents.setWindowOpenHandler(({ url }) => {
-        if (/^https?:\/\//i.test(url)) {
-          try { contents.loadURL(url); } catch { /* ignore */ }
-        }
-        return { action: 'deny' };
-      });
-      try {
-        contents.session.setPermissionRequestHandler((wc, permission, cb) => cb(permission === 'fullscreen'));
-      } catch { /* ignore */ }
-    }
-  } catch { /* ignore */ }
-});
 
 // The same engine powers three portable builds:
 //   JARVIS OS          -> camera + hand gestures (default)
@@ -149,7 +131,6 @@ function createWindow(port, iconPath) {
     show: false,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
-      webviewTag: true,
       backgroundThrottling: false,
       autoplayPolicy: 'no-user-gesture-required',
       contextIsolation: true,
@@ -160,7 +141,7 @@ function createWindow(port, iconPath) {
   mainWindow = win;
 
   win.once('ready-to-show', () => {
-    if (!TEST || process.env.JARVIS_TEST_SHOW === '1') {
+    if (!TEST) {
       win.show();
       if (desktopFit) {
         // make sure it sits exactly above the taskbar (never covers it)
@@ -207,123 +188,7 @@ function createWindow(port, iconPath) {
   return win;
 }
 
-// ------------------------------------------------------------ live window previews (DWM thumbnails)
-
-let dwmState = null;
-function dwmRoot() {
-  return IS_DEV ? ROOT : path.join(process.resourcesPath, 'jarvis');
-}
-
-function loadDwm(win) {
-  if (dwmState) return dwmState;
-  try {
-    // DWM thumbnails must be registered by the process that owns the destination window,
-    // so this runs in the Electron main process (koffi = small FFI bridge to dwmapi.dll)
-    const koffi = require(path.join(dwmRoot(), 'node_modules', 'koffi'));
-    const lib = koffi.load('dwmapi.dll');
-    const RECT = koffi.struct('J_RECT', { left: 'int32', top: 'int32', right: 'int32', bottom: 'int32' });
-    const PROPS = koffi.struct('J_DWM_THUMBNAIL_PROPERTIES', {
-      dwFlags: 'uint32', rcDestination: RECT, rcSource: RECT, opacity: 'uint8', fVisible: 'int32', fSourceClientAreaOnly: 'int32',
-    });
-    const SIZE = koffi.struct('J_SIZE', { cx: 'int32', cy: 'int32' });
-    const register = lib.func('long __stdcall DwmRegisterThumbnail(uint64_t hwndDestination, uint64_t hwndSource, _Out_ uint64_t *phThumbnailId)');
-    const unregister = lib.func('long __stdcall DwmUnregisterThumbnail(uint64_t hThumbnailId)');
-    const update = lib.func('long __stdcall DwmUpdateThumbnailProperties(uint64_t hThumbnailId, _In_ J_DWM_THUMBNAIL_PROPERTIES *ptnProperties)');
-    const query = lib.func('long __stdcall DwmQueryThumbnailSourceSize(uint64_t hThumbnailId, _Out_ J_SIZE *pSize)');
-    let hwnd = 0;
-    try {
-      const buf = win.getNativeWindowHandle();
-      hwnd = buf.length >= 8 ? Number(buf.readBigUInt64LE(0)) : buf.readUInt32LE(0);
-    } catch { hwnd = 0; }
-    if (!hwnd) return null;
-    dwmState = { register, unregister, update, query, destHwnd: hwnd, slots: new Map() };
-    console.log('[jarvis-main] DWM thumbnails ready, hwnd', hwnd);
-    return dwmState;
-  } catch (e) {
-    console.error('[jarvis-main] DWM thumbnails unavailable:', (e && e.message) || e);
-    return null;
-  }
-}
-
-function thumbSet(win, slot, srcRaw, x, y, w, h, opacity) {
-  const d = loadDwm(win);
-  if (!d) return false;
-  try {
-    const slotId = Number(slot) || 1;
-    const src = Number(srcRaw);
-    if (!src || src <= 0 || !Number.isFinite(src)) return false;
-    w = Math.max(8, Number(w) || 0);
-    h = Math.max(8, Number(h) || 0);
-    let entry = d.slots.get(slotId);
-    if (entry && entry.src !== src) {
-      try { d.unregister(entry.thumb); } catch { /* ignore */ }
-      entry = null;
-      d.slots.delete(slotId);
-    }
-    if (!entry) {
-      const out = [0];
-      const hr = d.register(d.destHwnd, src, out);
-      if (hr !== 0 || !out[0]) return false;
-      entry = { src, thumb: out[0] };
-      d.slots.set(slotId, entry);
-    }
-    // keep the app's aspect ratio: letterbox the thumbnail inside the requested box
-    let dx = Math.round(x), dy = Math.round(y), dw = Math.round(w), dh = Math.round(h);
-    try {
-      const sz = {};
-      if (d.query(entry.thumb, sz) === 0 && sz.cx > 0 && sz.cy > 0) {
-        const sc = Math.min(w / sz.cx, h / sz.cy);
-        const nw = Math.max(1, Math.round(sz.cx * sc));
-        const nh = Math.max(1, Math.round(sz.cy * sc));
-        dx = Math.round(x + (w - nw) / 2);
-        dy = Math.round(y + (h - nh) / 2);
-        dw = nw;
-        dh = nh;
-      }
-    } catch { /* ignore */ }
-    const props = {
-      dwFlags: 0x1 | 0x4 | 0x8, // RECTDESTINATION | OPACITY | VISIBLE
-      rcDestination: { left: dx, top: dy, right: dx + dw, bottom: dy + dh },
-      rcSource: { left: 0, top: 0, right: 0, bottom: 0 },
-      opacity: Math.max(0, Math.min(255, Math.round(Number(opacity) || 0))),
-      fVisible: 1,
-      fSourceClientAreaOnly: 0,
-    };
-    return d.update(entry.thumb, props) === 0;
-  } catch (e) {
-    console.error('[jarvis-main] thumb set error:', (e && e.message) || e);
-    return false;
-  }
-}
-
-function thumbClear(slot) {
-  const d = dwmState;
-  if (!d) return true;
-  try {
-    if (slot == null) {
-      for (const en of d.slots.values()) {
-        try { d.unregister(en.thumb); } catch { /* ignore */ }
-      }
-      d.slots.clear();
-    } else {
-      const id = Number(slot) || 1;
-      const en = d.slots.get(id);
-      if (en) {
-        try { d.unregister(en.thumb); } catch { /* ignore */ }
-        d.slots.delete(id);
-      }
-    }
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 function setupShellIpc() {
-  global.__jarvisThumbs = {
-    set: (slot, hwnd, x, y, w, h, opacity) => (mainWindow ? thumbSet(mainWindow, slot, hwnd, x, y, w, h, opacity) : false),
-    clear: (slot) => thumbClear(slot),
-  };
   ipcMain.on('jarvis:minimize', (event) => {
     try {
       const w = BrowserWindow.fromWebContents(event.sender);
@@ -366,10 +231,6 @@ function runTest(win) {
     setTimeout(async () => {
       let report = {};
       try {
-        let evResult = null;
-        if (process.env.JARVIS_TEST_EVAL) {
-          evResult = await win.webContents.executeJavaScript(process.env.JARVIS_TEST_EVAL, true);
-        }
         const info = await win.webContents.executeJavaScript(
           `(() => { const J = window.__jarvis; const g = (id) => (document.getElementById(id) || {}); return JSON.stringify({
              cam: !!(J && J.state.camLive), model: !!(J && J.state.modelReady), booted: !!(J && J.state.booted),
@@ -383,7 +244,6 @@ function runTest(win) {
            }); })()`
         );
         report = JSON.parse(info);
-        if (evResult !== null && evResult !== undefined) report.evalResult = typeof evResult === 'string' ? evResult : JSON.stringify(evResult);
         report.mouseMode = MOUSE_MODE;
         report.desktopMode = DESKTOP_MODE;
         report.uiKind = UI_KIND;
