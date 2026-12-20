@@ -239,14 +239,14 @@ function defaultFavorites() {
     const hit = apps.find((a) => re.test(a.name) && !ids.includes(a.id));
     if (hit) {
       ids.push(hit.id);
-      if (ids.length >= 9) break;
+      if (ids.length >= 10) break;
     }
   }
-  if (ids.length < 9) {
+  if (ids.length < 10) {
     for (const a of apps) {
       if (!ids.includes(a.id)) {
         ids.push(a.id);
-        if (ids.length >= 9) break;
+        if (ids.length >= 10) break;
       }
     }
   }

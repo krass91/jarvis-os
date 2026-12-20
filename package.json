@@ -1,8 +1,8 @@
 {
   "name": "jarvis-os",
   "productName": "JARVIS OS",
-  "version": "1.0.6",
-  "description": "JARVIS OS - СѓРїСЂР°РІР»РµРЅРёРµ РЅР° РёРЅСЃС‚Р°Р»РёСЂР°РЅРёС‚Рµ С‚Рё РїСЂРѕРіСЂР°РјРё СЃ Р¶РµСЃС‚РѕРІРµ РїСЂРµРґ РєР°РјРµСЂР°С‚Р°",
+  "version": "1.2.0",
+  "description": "JARVIS OS - управление на инсталираните ти програми с жестове пред камерата, с мишка или като работен плот",
   "author": "JARVIS OS",
   "license": "MIT",
   "main": "electron/main.js",
@@ -30,16 +30,37 @@
       "package.json"
     ],
     "extraResources": [
-      { "from": "server.js", "to": "jarvis/server.js" },
-      { "from": "public", "to": "jarvis/public" },
-      { "from": "bin", "to": "jarvis/bin" },
-      { "from": "helper", "to": "jarvis/helper" },
-      { "from": "build/icon.ico", "to": "jarvis/icon.ico" },
-      { "from": "data", "to": "jarvis/data", "filter": ["apps.json", "icons/**/*"] }
+      {
+        "from": "server.js",
+        "to": "jarvis/server.js"
+      },
+      {
+        "from": "public",
+        "to": "jarvis/public"
+      },
+      {
+        "from": "bin",
+        "to": "jarvis/bin"
+      },
+      {
+        "from": "helper",
+        "to": "jarvis/helper"
+      },
+      {
+        "from": "build/icon.ico",
+        "to": "jarvis/icon.ico"
+      },
+      {
+        "from": "data",
+        "to": "jarvis/data",
+        "filter": [
+          "apps.json",
+          "icons/**/*"
+        ]
+      }
     ],
     "win": {
       "icon": "build/icon.ico"
     }
   }
 }
-

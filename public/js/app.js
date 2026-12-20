@@ -76,6 +76,7 @@ function cacheEls() {
     'libSearch', 'libSearchClear',
     'desktopBg', 'desktopDim', 'setBgName', 'bgFile', 'bgPickBtn', 'bgClearBtn', 'setBgDim', 'outBgDim', 'setBgBlur', 'outBgBlur', 'setAutostart',
     'fx', 'launchLayer', 'flash', 'camError', 'camErrorTitle', 'camErrorText', 'camRetry', 'camDismiss', 'boot', 'bootSub',
+    'clip', 'clipVisual', 'clipReader', 'clipArticle', 'clipCaption', 'clipCaptionMeta', 'clipCaptionText', 'clipDots', 'clipCtrl', 'clipPlayBtn', 'clipEnd', 'clipStars', 'clipCard',
   ];
   for (const id of ids) els[id] = document.getElementById(id);
 }
@@ -247,6 +248,7 @@ const sfx = (() => {
 
 let islandTimer = 0;
 let islandHideTimer = 0;
+let islandRingTimer = 0;
 
 function showIsland({ title = 'JARVIS', msg = '', icon = '', pad = false, bg = '#ffffff', letter = '', error = false, dur = 4200, chime = false } = {}) {
   const el = els.island;
@@ -262,7 +264,9 @@ function showIsland({ title = 'JARVIS', msg = '', icon = '', pad = false, bg = '
   ic.innerHTML = icon ? `<img src="${esc(icon)}" alt="">` : letter ? `<span class="tile-letter">${esc(letter)}</span>` : '';
   void el.offsetWidth;
   el.style.setProperty('--dur', Math.max(1500, dur) + 'ms');
-  el.classList.add('show');
+  el.classList.add('show', 'ring');
+  clearTimeout(islandRingTimer);
+  islandRingTimer = setTimeout(() => el.classList.remove('ring'), 1800);
   islandTimer = setTimeout(hideIsland, dur);
   if (chime) sfx.chime();
 }
@@ -270,7 +274,8 @@ function showIsland({ title = 'JARVIS', msg = '', icon = '', pad = false, bg = '
 function hideIsland() {
   clearTimeout(islandTimer);
   clearTimeout(islandHideTimer);
-  els.island.classList.remove('show');
+  clearTimeout(islandRingTimer);
+  els.island.classList.remove('show', 'ring');
 }
 
 function bindIsland() {
@@ -374,6 +379,7 @@ function refreshTargets() {
   const list = [];
   document.querySelectorAll('.hit').forEach((el) => {
     if (el.closest('.hidden')) return;
+    if (el.closest('#home') && state.mode !== 'home') return;
     if (el.classList.contains('disabled')) return;
     if (el.getAttribute('aria-disabled') === 'true') return;
     const cs = getComputedStyle(el);
@@ -595,6 +601,29 @@ function performAction(t, source) {
     }
     case 'minimize-app': {
       if (window.jarvisShell && typeof window.jarvisShell.minimize === 'function') window.jarvisShell.minimize();
+      break;
+    }
+    case 'clip': {
+      toggleClip();
+      break;
+    }
+    case 'clip-prev': {
+      clipGo(-1);
+      showClipCtrl(false);
+      break;
+    }
+    case 'clip-next': {
+      clipGo(1);
+      showClipCtrl(false);
+      break;
+    }
+    case 'clip-toggle': {
+      clipTogglePlay();
+      showClipCtrl(false);
+      break;
+    }
+    case 'clip-close': {
+      closeClip();
       break;
     }
     default:
@@ -1015,6 +1044,527 @@ function kbTypeChar(ch) {
   setSearch(state.search + ch, true);
 }
 
+// ------------------------------------------------------------ "Новини" clip mode (presentation inside the camera like the video)
+
+// ------------------------------------------------------------ "Новини" clip mode — 1:1 с клипа (Willow / Google Quantum AI)
+
+const CLIP_SCENES = [
+  {
+    key: 'intro', visual: 'qubits', label: '105 QUBITS · WILLOW',
+    kicker: '01 / MEET WILLOW',
+    text: 'Google built a chip called Willow. It finished one special test in under five minutes.',
+    dur: 6200, anchor: 'a-intro',
+  },
+  {
+    key: 'qubits', visual: 'qubits', label: '105 QUBITS · WILLOW',
+    kicker: '02 / 105 QUBITS',
+    text: "Those lights represent Willow's 105 quantum bits. Each one is called a qubit.",
+    dur: 5200, anchor: 'a-quality',
+  },
+  {
+    key: 'errors', visual: 'check', label: 'ERROR CHECK / ILLUSTRATION',
+    kicker: '03 / CATCHING MISTAKES',
+    text: 'Qubits are fragile. Google found that using bigger teams of them could help catch more mistakes.',
+    dur: 6200, anchor: 'a-ecc',
+  },
+  {
+    key: 'test', visual: 'bars', label: 'SAMPLE FREQUENCIES · ILLUSTRATION',
+    kicker: '04 / A SPECIAL TEST',
+    text: 'Think of a machine that spits out strings of zeros and ones. The trick is matching how often each pattern appears.',
+    dur: 4800, anchor: 'a-rcs',
+  },
+  {
+    key: 'catch', visual: 'check', label: 'ERROR CHECK / ILLUSTRATION',
+    kicker: 'JARVIS / How does it catch errors?',
+    text: 'Think of teammates checking each other. Extra qubits help spot signs of mistakes without reading the protected answer itself.',
+    dur: 8800, anchor: 'a-ecc',
+  },
+  {
+    key: 'qubit', visual: 'bitqubit', label: '',
+    kicker: 'JARVIS / What is a qubit?',
+    text: 'Think of a tiny light switch. A regular bit is off, zero, or on, one. A qubit can be a blend of both. When you check it, you still get just one answer.',
+    dur: 5200, anchor: 'a-quality',
+  },
+  {
+    key: 'blend', visual: 'sphere', label: '50% ZERO / 50% ONE',
+    kicker: 'JARVIS / What is a qubit?',
+    text: 'Think of a tiny light switch. A regular bit is off, zero, or on, one. A qubit can be a blend of both. When you check it, you still get just one answer.',
+    dur: 5600, anchor: 'a-quality',
+  },
+  {
+    key: 'waves', visual: 'waves', label: '',
+    kicker: 'JARVIS / Why does that matter?',
+    text: "Here's the trick. Those possibilities behave like waves. A quantum computer can make some waves cancel and others grow. For certain problems, that makes the right answer much more likely.",
+    dur: 8000, anchor: 'a-quality',
+  },
+  {
+    key: 'waves2', visual: 'waves-settled', label: '',
+    kicker: 'JARVIS / Why does that matter?',
+    text: "Here's the trick. Those possibilities behave like waves. A quantum computer can make some waves cancel and others grow. For certain problems, that makes the right answer much more likely.",
+    dur: 8000, anchor: null,
+  },
+];
+const CLIP_END_MS = 2800;
+
+const CLIP_ARTICLE_HTML = `
+<p class="ca-updated" id="a-intro">Last updated: June 12, 2025</p>
+<p>Today I’m delighted to announce Willow, our latest quantum chip. Willow has state-of-the-art performance across a number of metrics, enabling two major achievements.</p>
+<ul>
+  <li>The first is that Willow can reduce errors exponentially as we scale up using <em>more</em> qubits. This cracks a key challenge in quantum error correction that the field has pursued for almost 30 years.</li>
+  <li>Second, Willow performed a standard benchmark computation in under five minutes that would take one of today’s fastest supercomputers 10 septillion (that is, 10<sup>25</sup>) years — a number that vastly exceeds the age of the Universe.</li>
+</ul>
+<p>The Willow chip is a major step on a journey that began over 10 years ago. When I founded Google Quantum AI in 2012, the vision was to build a useful, large-scale quantum computer that could harness quantum mechanics — the “operating system” of nature to the extent we know it today — to benefit society by advancing scientific discovery, developing helpful applications, and tackling some of society's greatest challenges. As part of Google Research, our team has charted a long-term roadmap, and Willow moves us significantly along that path towards commercially relevant applications.</p>
+<h3 id="a-ecc">Exponential quantum error correction — below threshold!</h3>
+<p>Errors are one of the greatest challenges in quantum computing, since qubits, the units of computation in quantum computers, have a tendency to rapidly exchange information with their environment, making it difficult to protect the information needed to complete a computation. Typically the more qubits you use, the more errors will occur, and the system becomes classical.</p>
+<p>Today in Nature, we published results showing that the more qubits we use in Willow, the more we reduce errors, and the more quantum the system becomes. We tested ever-larger arrays of physical qubits, scaling up from a grid of 3x3 encoded qubits, to a grid of 5x5, to a grid of 7x7 — and each time, using our latest advances in quantum error correction, we were able to cut the error rate in half. In other words, we achieved an exponential reduction in the error rate. This historic accomplishment is known in the field as “below threshold” — being able to drive errors down while scaling up the number of qubits. You must demonstrate being below threshold to show real progress on error correction, and this has been an outstanding challenge since quantum error correction was introduced by Peter Shor in 1995.</p>
+<p>There are other scientific “firsts” involved in this result as well. For example, it’s also one of the first compelling examples of real-time error correction on a superconducting quantum system — crucial for any useful computation, because if you can’t correct errors fast enough, they ruin your computation before it’s done. And it’s a "beyond breakeven" demonstration, where our arrays of qubits have longer lifetimes than the individual physical qubits do, an unfakable sign that error correction is improving the system overall.</p>
+<p>As the first system below threshold, this is the most convincing prototype for a scalable logical qubit built to date. It’s a strong sign that useful, very large quantum computers can indeed be built. Willow brings us closer to running practical, commercially-relevant algorithms that can’t be replicated on conventional computers.</p>
+<h3>10 septillion years on one of today’s fastest supercomputers</h3>
+<p id="a-rcs">As a measure of Willow’s performance, we used the random circuit sampling (RCS) benchmark. Pioneered by our team and now widely used as a standard in the field, RCS is the classically hardest benchmark that can be done on a quantum computer today. You can think of this as an entry point for quantum computing — it checks whether a quantum computer is doing something that couldn’t be done on a classical computer. Any team building a quantum computer should check first if it can beat classical computers on RCS; otherwise there is strong reason for skepticism that it can tackle more complex quantum tasks. We’ve consistently used this benchmark to assess progress from one generation of chip to the next — we reported Sycamore results in October 2019 and again recently in October 2024.</p>
+<p>Willow’s performance on this benchmark is astonishing: It performed a computation in under five minutes that would take one of today’s fastest supercomputers 10<sup>25</sup> or 10 septillion years. If you want to write it out, it’s 10,000,000,000,000,000,000,000,000 years. This mind-boggling number exceeds known timescales in physics and vastly exceeds the age of the universe. It lends credence to the notion that quantum computation occurs in many parallel universes, in line with the idea that we live in a multiverse, a prediction first made by David Deutsch.</p>
+<p>Our assessment of how Willow outpaces one of the world’s most powerful classical supercomputers, Frontier, was based on conservative assumptions. For example, we assumed full access to secondary storage, i.e., hard drives, without any bandwidth overhead — a generous and unrealistic allowance for Frontier. Of course, as happened after we announced the first beyond-classical computation in 2019, we expect classical computers to keep improving on this benchmark, but the rapidly growing gap shows that quantum processors are peeling away at a double exponential rate and will continue to vastly outperform classical computers as we scale up.</p>
+<h3 id="a-sota">State-of-the-art performance</h3>
+<p>Willow was fabricated in our new, state-of-the-art fabrication facility in Santa Barbara — one of only a few facilities in the world built from the ground up for this purpose. System engineering is key when designing and fabricating quantum chips: All components of a chip, such as single and two-qubit gates, qubit reset, and readout, have to be simultaneously well engineered and integrated. If any component lags or if two components don't function well together, it drags down system performance. Therefore, maximizing system performance informs all aspects of our process, from chip architecture and fabrication to gate development and calibration. The achievements we report assess quantum computing systems holistically, not just one factor at a time.</p>
+<p id="a-quality">We’re focusing on quality, not just quantity — because just producing larger numbers of qubits doesn’t help if they’re not high enough quality. With 105 qubits, Willow now has best-in-class performance across the two system benchmarks discussed above: quantum error correction and random circuit sampling. Such algorithmic benchmarks are the best way to measure overall chip performance. Other more specific performance metrics are also important; for example, our T1 times, which measure how long qubits can retain an excitation — the key quantum computational resource — are now approaching 100 µs (microseconds). This is an impressive ~5x improvement over our previous generation of chips. If you want to evaluate quantum hardware and compare across platforms, here is a table of key specifications:</p>
+`;
+
+const clipState = {
+  scene: 0,
+  playing: true,
+  timer: 0,
+  endTimer: 0,
+  ending: false,
+  built: false,
+  visualKey: '',
+  scrollAnim: 0,
+  ctrlShown: false,
+  ctrlTimer: 0,
+};
+
+function clipEnsureBuilt() {
+  if (clipState.built) return;
+  if (els.clipArticle) els.clipArticle.innerHTML = CLIP_ARTICLE_HTML;
+  const starBox = document.getElementById('clipStars');
+  if (starBox) {
+    let h = '';
+    let seed = 20241209;
+    const rnd = () => { seed = (seed * 16807) % 2147483647; return (seed - 1) / 2147483646; };
+    for (let i = 0; i < 64; i++) {
+      const x = 1 + rnd() * 67;
+      const y = 2 + rnd() * 92;
+      const sz = 1 + rnd() * 1.9;
+      h += `<i style="left:${x.toFixed(2)}%;top:${y.toFixed(2)}%;width:${sz.toFixed(1)}px;height:${sz.toFixed(1)}px;animation-delay:${(rnd() * 4.6).toFixed(2)}s;animation-duration:${(3.4 + rnd() * 3.2).toFixed(2)}s;opacity:${(0.25 + rnd() * 0.5).toFixed(2)}"></i>`;
+    }
+    starBox.innerHTML = h;
+  }
+  clipState.built = true;
+}
+
+function clipGridHTML(kind) {
+  const isQ = kind === 'qubits';
+  const cols = isQ ? 15 : 8;
+  const rows = isQ ? 7 : 6;
+  const pal = ['#eaf6ff', '#9fe4ff', '#8ec2ff', '#c1a8ff', '#eaf6ff', '#7fd8ff'];
+  let cells = '';
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      const i = r * cols + c;
+      const h1 = (i * 11 + r * 7 + c * 3 + 5) % 23;
+      const col = (h1 % 13 === 0) ? '#ffd9ae' : pal[h1 % pal.length];
+      const hot = ((c * 7 + r * 5 + i) % 11) < 2;
+      const d = (((c * 3 + r * 5) % 19) * 0.19).toFixed(2);
+      cells += `<i class="cg-cell${hot ? ' hot' : ''}" style="--d:${d}s;--c:${col};--o:${(0.66 + (h1 % 3) * 0.12).toFixed(2)}"><b></b></i>`;
+    }
+  }
+  if (isQ) {
+    return `<div class="cg-wrap"><div class="cg-plane cg-q">${cells}</div></div><div class="clip-vlabel">105 QUBITS · WILLOW</div>`;
+  }
+  return `<div class="cg-wrap"><div class="cg-plane cg-e">${cells}<div class="cg-cross"><i class="cx-h"></i><i class="cx-v"></i><b></b></div></div></div><div class="clip-vlabel">ERROR CHECK / ILLUSTRATION</div>`;
+}
+
+function clipBarsHTML() {
+  const heights = [78, 55, 120, 155, 60, 85, 218, 95, 52, 192, 128, 68, 100, 215];
+  const baseY = 534;
+  const bits = (str, x0, y, cls) =>
+    `<text class="cs-bits ${cls}" y="${y}">` +
+    str.split('').map((b, i) => `<tspan x="${x0 + i * 29}">${b}</tspan>`).join('') +
+    '</text>';
+  const bars = heights.map((h, i) => {
+    const x = 141 + i * 33.2;
+    const y = baseY - h;
+    const grad = i % 2 ? 'url(#cbC)' : 'url(#cbV)';
+    const glow = i % 2 ? '#4fd8f2' : '#9f7bff';
+    return `<g class="cb" style="animation-delay:${(i * 0.14).toFixed(2)}s">
+      <rect x="${(x - 7).toFixed(1)}" y="${y}" width="14" height="${h}" rx="7" fill="${glow}" opacity=".5" filter="url(#cbGlow)"/>
+      <rect x="${(x - 5).toFixed(1)}" y="${y}" width="10" height="${h}" rx="5" fill="${grad}"/>
+      <rect x="${(x - 3.5).toFixed(1)}" y="${y + 3}" width="2.6" height="${h - 6}" rx="1.3" fill="#fff" opacity=".5"/>
+    </g>`;
+  }).join('');
+  return `<svg viewBox="0 0 700 680" class="clip-svg" preserveAspectRatio="xMidYMid meet">
+    <defs>
+      <filter id="cbGlow" x="-300%" y="-20%" width="700%" height="140%"><feGaussianBlur stdDeviation="5"/></filter>
+      <linearGradient id="cbV" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#f0e8ff"/><stop offset=".3" stop-color="#b79cff"/><stop offset="1" stop-color="#6e55f2" stop-opacity=".62"/></linearGradient>
+      <linearGradient id="cbC" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#e6fdff"/><stop offset=".3" stop-color="#66e2f4"/><stop offset="1" stop-color="#22a8d6" stop-opacity=".62"/></linearGradient>
+    </defs>
+    ${bits('10100101', 268, 178, 'a')}
+    ${bits('10110001', 268, 178, 'b')}
+    ${bars}
+  </svg><div class="clip-vlabel">SAMPLE FREQUENCIES · ILLUSTRATION</div>`;
+}
+
+function clipBitQubitHTML() {
+  const R = 128, cx = 513, cy = 350, N = 17;
+  const mer = [];
+  for (let k = 1; k <= N; k++) {
+    const rx = R * Math.abs(Math.cos((k / (N + 1)) * Math.PI));
+    mer.push(`<ellipse cx="${cx}" cy="${cy}" rx="${rx.toFixed(1)}" ry="${R}" fill="none" stroke="rgba(180,208,255,.55)" stroke-width="1.3"/>`);
+  }
+  return `<svg viewBox="0 0 700 680" class="clip-svg" preserveAspectRatio="xMidYMid meet">
+    <defs>
+      <radialGradient id="bqFill" cx="50%" cy="50%" r="50%"><stop offset="0" stop-color="rgba(70,130,255,.36)"/><stop offset=".7" stop-color="rgba(40,80,200,.13)"/><stop offset="1" stop-color="rgba(30,60,160,0)"/></radialGradient>
+      <radialGradient id="bqDot" cx="50%" cy="50%" r="50%"><stop offset="0" stop-color="#fff"/><stop offset=".4" stop-color="rgba(150,220,255,.85)"/><stop offset="1" stop-color="rgba(80,150,255,0)"/></radialGradient>
+      <filter id="bqGlow" x="-80%" y="-80%" width="260%" height="260%"><feGaussianBlur stdDeviation="3.5"/></filter>
+    </defs>
+    <g class="bq-bit">
+      <circle cx="215" cy="344" r="131" fill="none" stroke="rgba(140,200,255,.16)" stroke-width="1"/>
+      <circle cx="215" cy="344" r="118" fill="rgba(18,40,90,.18)" stroke="rgba(140,226,255,.85)" stroke-width="2"/>
+      <line x1="215" y1="344" x2="215" y2="458" stroke="#bfeeff" stroke-width="6" opacity=".55" filter="url(#bqGlow)"/>
+      <line x1="215" y1="344" x2="215" y2="458" stroke="#eafaff" stroke-width="3" stroke-linecap="round"/>
+      <circle cx="215" cy="458" r="12" fill="url(#bqDot)"/>
+      <circle cx="215" cy="458" r="4.5" fill="#fff"/>
+      <text x="215" y="200" text-anchor="middle" class="cs-small">0</text>
+      <text x="215" y="494" text-anchor="middle" class="cs-small">1</text>
+      <text x="215" y="544" text-anchor="middle" class="cs-small">BIT</text>
+    </g>
+    <g class="bq-qubit">
+      <circle cx="${cx}" cy="${cy}" r="${R}" fill="url(#bqFill)"/>
+      ${mer.join('')}
+      <ellipse cx="${cx}" cy="${cy}" rx="${R}" ry="30" fill="none" stroke="rgba(180,208,255,.3)" stroke-width="1.2"/>
+      <circle cx="${cx}" cy="${cy}" r="${R}" fill="none" stroke="rgba(190,218,255,.5)" stroke-width="1.4"/>
+      <line x1="${cx}" y1="${cy}" x2="${cx + 116}" y2="${cy}" stroke="#bfeeff" stroke-width="6" opacity=".5" filter="url(#bqGlow)"/>
+      <line x1="${cx}" y1="${cy}" x2="${cx + 116}" y2="${cy}" stroke="#eafaff" stroke-width="3" stroke-linecap="round"/>
+      <circle cx="${cx + 116}" cy="${cy}" r="12" fill="url(#bqDot)"/>
+      <circle cx="${cx + 116}" cy="${cy}" r="4.5" fill="#fff"/>
+      <text x="${cx}" y="200" text-anchor="middle" class="cs-small">0</text>
+      <text x="${cx}" y="510" text-anchor="middle" class="cs-small">1</text>
+      <text x="${cx}" y="564" text-anchor="middle" class="cs-small">QUBIT</text>
+    </g>
+  </svg>`;
+}
+
+function clipSphereHTML() {
+  const cx = 350, cy = 326, R = 150, N = 30;
+  const mer = [];
+  for (let k = 1; k < N; k++) {
+    const rx = R * Math.sin((k / N) * Math.PI);
+    const op = (0.2 + 0.4 * Math.sin((k / N) * Math.PI)).toFixed(2);
+    mer.push(`<ellipse cx="${cx}" cy="${cy}" rx="${rx.toFixed(1)}" ry="${R}" fill="none" stroke="rgba(186,212,255,${op})" stroke-width="1.1"/>`);
+  }
+  const lat = [];
+  for (const deg of [-62, -42, -22, 0, 22, 42, 62]) {
+    const rad = (deg * Math.PI) / 180;
+    const rx = R * Math.cos(rad), ry = rx * 0.2, yy = cy + R * Math.sin(rad);
+    lat.push(`<ellipse cx="${cx}" cy="${yy.toFixed(1)}" rx="${rx.toFixed(1)}" ry="${ry.toFixed(1)}" fill="none" stroke="rgba(205,225,255,.34)" stroke-width="1.1"/>`);
+  }
+  let seed = 7;
+  const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+  let specks = '';
+  for (let i = 0; i < 46; i++) {
+    const a = rnd() * Math.PI * 2, rr = Math.sqrt(rnd()) * R * 0.93;
+    const x = cx + Math.cos(a) * rr, y = cy + Math.sin(a) * rr;
+    specks += `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${(0.8 + rnd() * 1.2).toFixed(1)}" fill="rgba(225,240,255,${(0.3 + rnd() * 0.55).toFixed(2)})"/>`;
+  }
+  return `<svg viewBox="0 0 700 680" class="clip-svg" preserveAspectRatio="xMidYMid meet">
+    <defs>
+      <radialGradient id="spFill" cx="50%" cy="50%" r="50%"><stop offset="0" stop-color="rgba(74,138,255,.48)"/><stop offset=".55" stop-color="rgba(44,92,210,.22)"/><stop offset="1" stop-color="rgba(26,56,150,0)"/></radialGradient>
+      <radialGradient id="spDot" cx="50%" cy="50%" r="50%"><stop offset="0" stop-color="#fff"/><stop offset=".35" stop-color="rgba(165,228,255,.92)"/><stop offset="1" stop-color="rgba(90,160,255,0)"/></radialGradient>
+      <filter id="spGlow" x="-80%" y="-80%" width="260%" height="260%"><feGaussianBlur stdDeviation="4"/></filter>
+    </defs>
+    <g class="sp-globe">
+      <circle cx="${cx}" cy="${cy}" r="${R}" fill="url(#spFill)"/>
+      ${mer.join('')}
+      ${lat.join('')}
+      <circle cx="${cx}" cy="${cy}" r="${R}" fill="none" stroke="rgba(200,222,255,.6)" stroke-width="1.6"/>
+      ${specks}
+      <line x1="${cx}" y1="${cy}" x2="${cx + R}" y2="${cy}" stroke="#c8f0ff" stroke-width="6" opacity=".55" filter="url(#spGlow)"/>
+      <line x1="${cx}" y1="${cy}" x2="${cx + R}" y2="${cy}" stroke="#f2fbff" stroke-width="2.6" stroke-linecap="round"/>
+      <circle cx="${cx + R}" cy="${cy}" r="15" fill="url(#spDot)"/>
+      <circle cx="${cx + R}" cy="${cy}" r="4.5" fill="#fff"/>
+    </g>
+  </svg><div class="clip-vlabel">50% ZERO / 50% ONE</div>`;
+}
+
+function clipWavePath(x0, x1, base, amp, cycles, phase, n = 96) {
+  const pts = [];
+  for (let i = 0; i <= n; i++) {
+    const t = i / n;
+    const x = x0 + (x1 - x0) * t;
+    const y = base - amp * Math.sin(t * Math.PI * 2 * cycles + phase);
+    pts.push(x.toFixed(1) + ' ' + y.toFixed(1));
+  }
+  return 'M' + pts.join(' L');
+}
+
+function clipWavesHTML(settled) {
+  const X0 = 118, X1 = 598, T = 266, B = 463;
+  const mainTop = clipWavePath(X0, X1, T, 56, 2, 0.25);
+  const g1Top = clipWavePath(X0, X1, T, 54, 2, 0.85);
+  const g2Top = clipWavePath(X0, X1, T, 48, 2, -0.45);
+  const g1Bot = clipWavePath(X0, X1, B, 44, 2, 0.1);
+  const g2Bot = clipWavePath(X0, X1, B, 40, 2, Math.PI + 0.1);
+  const g3Bot = clipWavePath(X0, X1, B, 34, 2, 0.7);
+  return `<svg viewBox="0 0 700 680" class="clip-svg cw-svg${settled ? ' cw-settled' : ''}" preserveAspectRatio="xMidYMid meet">
+    <text x="350" y="134" text-anchor="middle" class="cw-lbl">REINFORCE</text>
+    <g class="cw-reinforce">
+      <path class="cw-ghost" d="${g1Top}" stroke="rgba(168,136,255,.85)" stroke-width="2.6"/>
+      <path class="cw-ghost" d="${g2Top}" stroke="rgba(90,205,245,.82)" stroke-width="2.6"/>
+      <path class="cw-main cw-halo cw-pulse" d="${mainTop}" stroke="#f4fbff" stroke-width="3.8"/>
+    </g>
+    <g class="cw-cancel">
+      <path class="cw-ghost-b" d="${g1Bot}" stroke="rgba(98,214,246,.85)" stroke-width="2.4"/>
+      <path class="cw-ghost-b" d="${g2Bot}" stroke="rgba(186,156,255,.8)" stroke-width="2.4"/>
+      <path class="cw-ghost-b" d="${g3Bot}" stroke="rgba(120,200,255,.55)" stroke-width="2"/>
+      <path class="cw-flat cw-halo cw-pulse" d="M ${X0} ${B} L ${X1} ${B}" stroke="#f4fbff" stroke-width="3.8"/>
+    </g>
+    <text x="350" y="548" text-anchor="middle" class="cw-lbl">CANCEL</text>
+  </svg>`;
+}
+
+function clipVisualHTML(kind) {
+  if (kind === 'qubits' || kind === 'check') return clipGridHTML(kind);
+  if (kind === 'bars') return clipBarsHTML();
+  if (kind === 'bitqubit') return clipBitQubitHTML();
+  if (kind === 'sphere') return clipSphereHTML();
+  if (kind === 'waves') return clipWavesHTML(false);
+  if (kind === 'waves-settled') return clipWavesHTML(true);
+  return '';
+}
+
+function clipScrollReaderTo(id, animate = true) {
+  const reader = els.clipReader;
+  if (!reader) return;
+  cancelAnimationFrame(clipState.scrollAnim);
+  let target = 0;
+  if (id) {
+    const anchor = document.getElementById(id);
+    if (anchor && anchor.offsetParent) target = Math.max(0, anchor.offsetTop - 4);
+  }
+  const max = Math.max(0, reader.scrollHeight - reader.clientHeight);
+  target = Math.min(max, target);
+  if (!animate) { reader.scrollTop = target; return; }
+  const from = reader.scrollTop;
+  const dist = target - from;
+  if (Math.abs(dist) < 4) return;
+  const dur = Math.min(1500, 380 + Math.abs(dist) * 0.55);
+  const t0 = performance.now();
+  const step = (now) => {
+    const p = Math.min(1, (now - t0) / dur);
+    const e = p < 0.5 ? 4 * p * p * p : 1 - Math.pow(-2 * p + 2, 3) / 2;
+    reader.scrollTop = from + dist * e;
+    if (p < 1) clipState.scrollAnim = requestAnimationFrame(step);
+  };
+  clipState.scrollAnim = requestAnimationFrame(step);
+}
+
+function renderClipScene(opts = {}) {
+  const sc = CLIP_SCENES[clipState.scene];
+  if (!sc) return;
+  if (clipState.visualKey !== sc.visual || opts.force) {
+    if (els.clipVisual) els.clipVisual.innerHTML = clipVisualHTML(sc.visual);
+    clipState.visualKey = sc.visual;
+  }
+  const sameCap = !!els.clipCaption.classList.contains('show') &&
+    els.clipCaptionMeta.textContent === sc.kicker &&
+    els.clipCaptionText.textContent === sc.text;
+  if (!sameCap) {
+    els.clipCaption.classList.remove('show');
+    els.clipCaptionMeta.textContent = sc.kicker;
+    els.clipCaptionText.textContent = sc.text;
+    void els.clipCaption.offsetWidth;
+    els.clipCaption.classList.add('show');
+  }
+  if (els.clipDots) {
+    els.clipDots.innerHTML = CLIP_SCENES.map((_, i) => `<i class="clip-dot${i === clipState.scene ? ' on' : ''}"></i>`).join('');
+  }
+  if (els.clipPlayBtn) {
+    els.clipPlayBtn.textContent = clipState.playing ? '⏸' : '▶';
+    els.clipPlayBtn.dataset.label = clipState.playing ? 'Пауза' : 'Пусни';
+  }
+  if (sc.anchor) clipScrollReaderTo(sc.anchor, true);
+}
+
+function stopClipTimer() {
+  clearTimeout(clipState.timer);
+  clearTimeout(clipState.endTimer);
+  clipState.timer = 0;
+  clipState.endTimer = 0;
+  clipState.ending = false;
+  if (els.clipEnd) els.clipEnd.classList.remove('show');
+}
+
+function startClipTimer() {
+  clearTimeout(clipState.timer);
+  clearTimeout(clipState.endTimer);
+  clipState.timer = 0;
+  clipState.endTimer = 0;
+  clipState.ending = false;
+  if (els.clipEnd) els.clipEnd.classList.remove('show');
+  if (!clipState.playing || state.mode !== 'clip') return;
+  const sc = CLIP_SCENES[clipState.scene];
+  clipState.timer = setTimeout(() => {
+    if (!clipState.playing || state.mode !== 'clip' || clipState.ending) return;
+    if (clipState.scene >= CLIP_SCENES.length - 1) clipPlayEnding();
+    else {
+      clipState.scene++;
+      renderClipScene();
+      startClipTimer();
+    }
+  }, sc.dur);
+}
+
+function clipPlayEnding() {
+  clearTimeout(clipState.timer);
+  clearTimeout(clipState.endTimer);
+  clipState.timer = 0;
+  clipState.ending = true;
+  els.clipCaption.classList.remove('show');
+  if (els.clipEnd) els.clipEnd.classList.add('show');
+  clipState.endTimer = setTimeout(() => {
+    if (state.mode !== 'clip' || !clipState.playing) return;
+    clipState.ending = false;
+    if (els.clipEnd) els.clipEnd.classList.remove('show');
+    clipState.scene = 0;
+    renderClipScene();
+    startClipTimer();
+  }, CLIP_END_MS);
+}
+
+function clipGo(dir) {
+  const n = CLIP_SCENES.length;
+  clipState.scene = (clipState.scene + dir + n) % n;
+  clipState.playing = true;
+  renderClipScene();
+  startClipTimer();
+  sfx.tick();
+}
+
+function clipTogglePlay() {
+  if (clipState.ending) {
+    clipState.ending = false;
+    clearTimeout(clipState.endTimer);
+    clipState.endTimer = 0;
+    if (els.clipEnd) els.clipEnd.classList.remove('show');
+    clipState.playing = true;
+    renderClipScene();
+    startClipTimer();
+    sfx.tick();
+    return;
+  }
+  clipState.playing = !clipState.playing;
+  if (els.clipPlayBtn) {
+    els.clipPlayBtn.textContent = clipState.playing ? '⏸' : '▶';
+    els.clipPlayBtn.dataset.label = clipState.playing ? 'Пауза' : 'Пусни';
+  }
+  if (clipState.playing) {
+    startClipTimer();
+  } else {
+    clearTimeout(clipState.timer);
+    clipState.timer = 0;
+  }
+  sfx.tick();
+}
+
+function showClipCtrl(handDriven) {
+  if (state.mode !== 'clip') return;
+  const el = els.clipCtrl;
+  if (!el) return;
+  if (!clipState.ctrlShown) {
+    clipState.ctrlShown = true;
+    el.classList.add('show');
+    refreshTargets();
+  }
+  clearTimeout(clipState.ctrlTimer);
+  clipState.ctrlTimer = 0;
+  if (!handDriven) {
+    clipState.ctrlTimer = setTimeout(() => hideClipCtrl(false), 2400);
+  }
+}
+
+function hideClipCtrl(now) {
+  clearTimeout(clipState.ctrlTimer);
+  clipState.ctrlTimer = 0;
+  if (!clipState.ctrlShown) return;
+  const finish = () => {
+    if (!clipState.ctrlShown) return;
+    if (hovered && hovered.el && els.clipCtrl && els.clipCtrl.contains(hovered.el)) return;
+    clipState.ctrlShown = false;
+    if (els.clipCtrl) els.clipCtrl.classList.remove('show');
+    refreshTargets();
+  };
+  if (now === true) finish();
+  else clipState.ctrlTimer = setTimeout(finish, 280);
+}
+
+function syncClipCtrl(now) {
+  if (state.mode !== 'clip' || UI_MOUSE) return;
+  const fresh = hand.hasCursor && hand.lastSeen && (now - hand.lastSeen) < 400;
+  const near = fresh && hand.cur.x > innerWidth - Math.min(440, innerWidth * 0.36) && hand.cur.y > innerHeight - 180;
+  if (near) {
+    if (!clipState.ctrlShown) showClipCtrl(true);
+  } else if (clipState.ctrlShown && !(hovered && els.clipCtrl && els.clipCtrl.contains(hovered.el))) {
+    hideClipCtrl(true);
+  }
+}
+
+function openClip() {
+  if (state.mode === 'clip') return;
+  clipEnsureBuilt();
+  clipState.scene = 0;
+  clipState.playing = true;
+  clipState.ending = false;
+  clipState.visualKey = '';
+  if (els.clipCaption) els.clipCaption.classList.remove('show');
+  if (els.clipCaptionMeta) els.clipCaptionMeta.textContent = '';
+  if (els.clipCaptionText) els.clipCaptionText.textContent = '';
+  if (els.clipReader) els.clipReader.scrollTop = 0;
+  hideClipCtrl(true);
+  hideIsland();
+  setMode('clip');
+  renderClipScene({ force: true });
+  startClipTimer();
+  sfx.page();
+}
+
+function closeClip() {
+  stopClipTimer();
+  hideClipCtrl(true);
+  closeOverlay();
+}
+
+function toggleClip() {
+  if (state.mode === 'clip') closeClip(); else openClip();
+}
+
+// ------------------------------------------------------------ home chrome (dock / status / hint) auto-hide
+
+let chromeTimer = 0;
+function setChromeHidden(hidden) {
+  const has = document.body.classList.contains('chrome-hidden');
+  if (has === hidden) return;
+  document.body.classList.toggle('chrome-hidden', hidden);
+  refreshTargets();
+}
+function wakeChrome(ms = 3200) {
+  clearTimeout(chromeTimer);
+  if (state.mode !== 'home') { setChromeHidden(false); return; }
+  setChromeHidden(false);
+  chromeTimer = setTimeout(() => {
+    if (state.mode !== 'home') return;
+    if (hovered) wakeChrome(2200);
+    else setChromeHidden(true);
+  }, ms);
+}
+
 // ------------------------------------------------------------ overlays / modes
 
 function updateDock() {
@@ -1023,6 +1573,7 @@ function updateDock() {
     const tab = b.dataset.tab;
     let active = false;
     if (act === 'open-library') active = state.mode === 'library' && state.libTab === tab;
+    else if (act === 'clip') active = state.mode === 'clip';
     else if (act === 'open-settings') active = state.mode === 'settings';
     b.classList.toggle('active', active);
   });
@@ -1036,6 +1587,10 @@ function setMode(mode) {
   els.scrim.classList.toggle('show', overlay);
   els.library.classList.toggle('hidden', mode !== 'library');
   els.settings.classList.toggle('hidden', mode !== 'settings');
+  els.clip.classList.toggle('hidden', mode !== 'clip');
+  document.body.classList.toggle('clip-open', mode === 'clip');
+  if (mode !== 'clip') { stopClipTimer(); hideClipCtrl(true); }
+  if (mode === 'home') wakeChrome(4200);
   state.overlayBusyUntil = performance.now() + 420;
   clearHover();
   kbClear();
@@ -2659,6 +3214,8 @@ function tick(now) {
   }
 
   if (state.mode === 'settings') updatePinchMeter(now);
+  if (state.mode === 'clip') syncClipCtrl(now);
+  else if (!UI_MOUSE && state.mode === 'home' && hand.hasCursor && (now - hand.lastSeen) < 420 && hand.cur.y > innerHeight * 0.82) wakeChrome(2600);
   drawFx(now, dt);
   requestAnimationFrame(tick);
 }
@@ -2702,6 +3259,7 @@ function bindEvents() {
   // keyboard: shortcuts + full navigation in the mouse/keyboard edition
   window.addEventListener('keydown', (e) => {
     sfx.unlock();
+    if (state.mode === 'home') wakeChrome(4200);
     if (e.repeat) return;
     const key = e.key;
     const tag = (e.target && e.target.tagName) || '';
@@ -2770,10 +3328,18 @@ function bindEvents() {
       if (key === 'a' || key === 'A') { e.preventDefault(); setLibTab('apps'); return; }
     }
 
+    // "Новини" clip mode: Space = pause/play, ←/→ = scene, Esc = back
+    if (state.mode === 'clip') {
+      if (key === ' ' || key === 'Spacebar') { e.preventDefault(); clipTogglePlay(); return; }
+      if (key === 'ArrowRight' || key === 'PageDown') { e.preventDefault(); clipGo(1); return; }
+      if (key === 'ArrowLeft' || key === 'PageUp') { e.preventDefault(); clipGo(-1); return; }
+    }
+
     // home / settings shortcuts
     if (key === 'a' || key === 'A') { e.preventDefault(); toggleLibrary('apps'); }
     else if (key === 'w' || key === 'W') { e.preventDefault(); toggleLibrary('windows'); }
     else if (key === 's' || key === 'S') { e.preventDefault(); toggleSettings(); }
+    else if (key === 'n' || key === 'N') { e.preventDefault(); toggleClip(); }
     else if (key === 'h' || key === 'H' || key === 'Home') { e.preventDefault(); closeOverlay(); }
     else if (UI_MOUSE && state.mode === 'home' && key.startsWith('Arrow')) {
       e.preventDefault();
@@ -2817,6 +3383,7 @@ function bindEvents() {
     bindEvents._rz = setTimeout(() => {
       renderHome();
       if (state.mode === 'library') renderLibrary();
+      if (state.mode === 'clip') { const sc = CLIP_SCENES[clipState.scene]; if (sc && sc.anchor) clipScrollReaderTo(sc.anchor, false); }
       refreshTargets();
     }, 140);
   });
@@ -2831,7 +3398,15 @@ function bindEvents() {
     hideCamError();
   });
 
-  document.addEventListener('pointerdown', () => sfx.unlock(), { passive: true });
+  window.addEventListener('pointermove', () => {
+    if (state.mode === 'home') wakeChrome(3400);
+    else if (state.mode === 'clip') showClipCtrl(false);
+  }, { passive: true });
+  window.addEventListener('pointerdown', () => {
+    sfx.unlock();
+    if (state.mode === 'home') wakeChrome(3400);
+    else if (state.mode === 'clip') showClipCtrl(false);
+  }, { passive: true });
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) { setTimeout(() => refreshWindows(), 600); }
   });
@@ -2872,6 +3447,7 @@ async function boot() {
   renderHome();
   syncSettingsUI();
   refreshTargets();
+  wakeChrome(4600);
 
   // mouse + keyboard / desktop launcher editions: no camera, no hand model at all
   if (UI_MOUSE) {
@@ -2933,6 +3509,15 @@ window.__jarvis = {
     openLibrary,
     closeOverlay,
     performAction,
+    openClip,
+    closeClip,
+    clipGo,
+    clipTogglePlay,
+    clipShowCtrl() { showClipCtrl(false); },
+    showIsland,
+    clipGoto(i) { clipState.scene = ((i % CLIP_SCENES.length) + CLIP_SCENES.length) % CLIP_SCENES.length; clipState.playing = false; renderClipScene(); },
+    get clipScene() { return clipState.scene; },
+    get clipCtrlShown() { return clipState.ctrlShown; },
   },
 };
 
