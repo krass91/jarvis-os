@@ -25,6 +25,7 @@ const APPS_FILE = path.join(DATA, 'apps.json');
 const CONFIG_FILE = path.join(DATA, 'config.json');
 
 const EMBEDDED = require.main !== module;
+const IS_ELECTRON = process.env.JARVIS_ELECTRON === '1';
 const ARGS = process.argv.slice(2).filter((a) => ['--no-open', '--rescan', '--windowed'].includes(a));
 const NO_OPEN = ARGS.includes('--no-open');
 const RESCAN_FLAG = ARGS.includes('--rescan');
@@ -50,10 +51,11 @@ const MAX_FAVORITES = 10;
 const state = {
   apps: [],
   scannedAt: 0,
-  config: { favorites: null, settings: { ...DEFAULT_SETTINGS }, background: null, backgroundName: '' },
+  config: { favorites: null, settings: { ...DEFAULT_SETTINGS }, background: null, backgroundName: '', tabs: [] },
   windowsCache: { at: 0, items: [] },
   port: 0,
   scanPromise: null,
+  lastThumbReply: '',
 };
 
 // ---------------------------------------------------------------- helpers
@@ -176,14 +178,36 @@ function loadConfig() {
         settings: { ...DEFAULT_SETTINGS, ...(raw.settings || {}) },
         background: typeof raw.background === 'string' ? raw.background : null,
         backgroundName: typeof raw.backgroundName === 'string' ? raw.backgroundName : '',
+        tabs: Array.isArray(raw.tabs) ? raw.tabs : [],
       };
       if (state.config.background && !/^background\.(png|jpg|jpeg|webp|gif|bmp)$/i.test(state.config.background)) {
         state.config.background = null;
       }
     }
   } catch {
-    state.config = { favorites: null, settings: { ...DEFAULT_SETTINGS }, background: null, backgroundName: '' };
+    state.config = { favorites: null, settings: { ...DEFAULT_SETTINGS }, background: null, backgroundName: '', tabs: [] };
   }
+}
+
+// tabs of the "Прозорци" workspace (web pages + native apps kept open like browser tabs)
+function sanitizeTabs(input) {
+  if (!Array.isArray(input)) return [];
+  const out = [];
+  for (const t of input) {
+    if (!t || typeof t !== 'object') continue;
+    if (t.type !== 'web' && t.type !== 'app') continue;
+    if (out.length >= 20) break;
+    if (t.type === 'web') {
+      const url = String(t.url || '');
+      if (!/^https?:\/\//i.test(url) || url.length > 2000) continue;
+      out.push({ type: 'web', title: String(t.title || url).slice(0, 160), url, icon: String(t.icon || '').slice(0, 500) });
+    } else {
+      const appId = String(t.appId || '');
+      if (!/^[a-zA-Z0-9_-]{1,40}$/.test(appId)) continue;
+      out.push({ type: 'app', title: String(t.title || 'Програма').slice(0, 80), appId, icon: String(t.icon || '').slice(0, 300) });
+    }
+  }
+  return out;
 }
 
 // desktop launcher background image (stored inside the portable data folder)
@@ -311,6 +335,125 @@ async function focusLaunchedWindow(app, attempts = 2) {
   }
 }
 
+// ---------------------------------------------------------------- embedded launch + DWM thumbnails
+
+function sleepMs(ms) { return new Promise((r) => setTimeout(r, ms)); }
+
+async function launchAppEmbedded(app) {
+  state.windowsCache.at = 0;
+  const before = await listWindows(false);
+  const beforeSet = new Set(before.map((w) => String(w.hwnd)));
+  const out = await runHelper(['launch', app.launch], 20000);
+  const parsed = JSON.parse(out || '{}');
+  if (parsed.ok === false) throw new Error(parsed.error || 'launch failed');
+  state.windowsCache.at = 0;
+  const base = String(app.exe || '').replace(/\.exe$/i, '').toLowerCase();
+  const nameLower = String(app.name || '').toLowerCase();
+  let found = null;
+  const deadline = Date.now() + 4500;
+  while (Date.now() < deadline) {
+    await sleepMs(300);
+    let list = [];
+    try { list = await listWindows(false); } catch { list = []; }
+    state.windowsCache.at = 0;
+    const fresh = list.filter((w) => !beforeSet.has(String(w.hwnd)));
+    if (base) found = fresh.find((w) => String(w.exe || '').toLowerCase() === base) || null;
+    if (!found) found = fresh.find((w) => String(w.title || '').trim().length > 0) || null;
+    if (found) break;
+  }
+  if (!found) {
+    // maybe the app was already running: borrow its existing window
+    if (base) found = before.find((w) => String(w.exe || '').toLowerCase() === base) || null;
+    if (!found && !base) {
+      found = before.find((w) => {
+        const t = String(w.title || '').toLowerCase();
+        return t.length > 1 && (t.includes(nameLower) || nameLower.includes(t));
+      }) || null;
+    }
+  }
+  const lowerAndFocus = async (hwnd) => {
+    try { await runHelper(['lower', hwnd], 5000); } catch { /* ignore */ }
+    try { await runHelper(['focus-pid', String(process.pid)], 5000); } catch { /* ignore */ }
+  };
+  if (found) {
+    const hwnd = String(found.hwnd);
+    if (IS_ELECTRON) {
+      // beware: runHelper is sync-ish over async execFile; helpers can run in parallel safely here
+      await lowerAndFocus(hwnd);
+      setTimeout(() => { lowerAndFocus(hwnd); }, 900);
+      setTimeout(() => { lowerAndFocus(hwnd); }, 1900);
+    }
+    return { hwnd, title: found.title || app.name };
+  }
+  if (IS_ELECTRON) {
+    try { await runHelper(['focus-pid', String(process.pid)], 5000); } catch { /* ignore */ }
+  }
+  return { hwnd: '', title: app.name };
+}
+
+let thumbProc = null;
+function ensureThumbHost() {
+  if (!IS_ELECTRON) return null;
+  if (thumbProc && !thumbProc.killed && thumbProc.exitCode === null) return thumbProc;
+  if (!ensureHelper(false)) return null;
+  try {
+    const child = spawn(HELPER_EXE, ['thumbhost', String(process.pid)], { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true });
+    child.stdout.on('data', (d) => {
+      const s = String(d || '').trim();
+      if (!s) return;
+      state.lastThumbReply = s.split('\n').pop().slice(0, 200);
+      if (s.startsWith('ERR')) log('thumb:', s);
+    });
+    child.on('exit', () => { if (thumbProc === child) thumbProc = null; });
+    child.on('error', () => { if (thumbProc === child) thumbProc = null; });
+    thumbProc = child;
+    return child;
+  } catch {
+    return null;
+  }
+}
+
+function thumbCommand(line) {
+  // live DWM thumbnails are registered in-process by Electron (same-process requirement)
+  const g = global.__jarvisThumbs;
+  if (g) {
+    try {
+      const parts = String(line || '').trim().split(' ');
+      const op = parts[0];
+      if (op === 'SET' && parts.length >= 8) {
+        const ok = g.set(Number(parts[1]) || 1, parts[2], Number(parts[3]), Number(parts[4]), Number(parts[5]), Number(parts[6]), Number(parts[7]));
+        state.lastThumbReply = ok ? 'OK inproc' : 'ERR inproc';
+        return !!ok;
+      }
+      if (op === 'CLS' && parts.length >= 2) {
+        g.clear(Number(parts[1]) || 1);
+        state.lastThumbReply = 'CLS inproc';
+        return true;
+      }
+      if (op === 'CLEAR') {
+        g.clear(null);
+        state.lastThumbReply = 'CLEAR inproc';
+        return true;
+      }
+    } catch (e) {
+      state.lastThumbReply = 'ERR inproc ' + ((e && e.message) || e);
+      return false;
+    }
+  }
+  const p = ensureThumbHost();
+  if (!p) return false;
+  try {
+    p.stdin.write(line + '\n');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+process.on('exit', () => {
+  try { if (thumbProc) thumbProc.kill(); } catch { /* ignore */ }
+});
+
 // ---------------------------------------------------------------- http
 
 const MIME = {
@@ -412,6 +555,7 @@ async function handleApi(req, res, url) {
       scanning: !!state.scanPromise,
       background: bgUrl(),
       backgroundName: state.config.backgroundName || '',
+      tabs: state.config.tabs || [],
     });
   }
 
@@ -428,6 +572,7 @@ async function handleApi(req, res, url) {
       maxFavorites: MAX_FAVORITES,
       background: bgUrl(),
       backgroundName: state.config.backgroundName || '',
+      tabs: state.config.tabs || [],
     });
   }
 
@@ -514,6 +659,9 @@ async function handleApi(req, res, url) {
       if (num(body.settings.bgBlur, 0, 20)) s.bgBlur = Math.round(body.settings.bgBlur);
       state.config.settings = s;
     }
+    if (body && Array.isArray(body.tabs)) {
+      state.config.tabs = sanitizeTabs(body.tabs);
+    }
     saveConfig();
     return sendJson(res, 200, {
       ok: true,
@@ -524,6 +672,7 @@ async function handleApi(req, res, url) {
       maxFavorites: MAX_FAVORITES,
       background: bgUrl(),
       backgroundName: state.config.backgroundName || '',
+      tabs: state.config.tabs || [],
     });
   }
 
@@ -537,6 +686,10 @@ async function handleApi(req, res, url) {
     const app = state.apps.find((a) => a.id === body.id);
     if (!app) return sendJson(res, 404, { ok: false, error: 'Програмата не е намерена' });
     try {
+      if (body.embed) {
+        const res2 = await launchAppEmbedded(app);
+        return sendJson(res, 200, { ok: true, app: { id: app.id, name: app.name }, hwnd: res2.hwnd, title: res2.title });
+      }
       const out = await runHelper(['launch', app.launch], 20000);
       const parsed = JSON.parse(out || '{}');
       if (parsed.ok === false) throw new Error(parsed.error || 'launch failed');
@@ -546,6 +699,47 @@ async function handleApi(req, res, url) {
     } catch (e) {
       return sendJson(res, 500, { ok: false, error: String(e.message || e) });
     }
+  }
+
+  if (req.method === 'POST' && p === '/api/thumb') {
+    let body;
+    try {
+      body = JSON.parse(await readBody(req));
+    } catch {
+      return sendJson(res, 400, { ok: false });
+    }
+    if (!IS_ELECTRON) return sendJson(res, 200, { ok: false, electron: false });
+    const hwnd = String(body.hwnd || '');
+    const fx = Number(body.x), fy = Number(body.y), fw = Number(body.w), fh = Number(body.h);
+    if (!/^\d+$/.test(hwnd) || ![fx, fy, fw, fh].every((v) => Number.isFinite(v))) return sendJson(res, 400, { ok: false });
+    const slot = String(body.slot || 'main').replace(/[^a-z0-9]/gi, '').slice(0, 12) || 'main';
+    const slotId = slot === 'main' ? 1 : parseInt(slot, 10) || 1;
+    const opRaw = body.opacity == null ? 255 : Number(body.opacity);
+    const opacity = Math.round(Math.max(0, Math.min(255, Number.isFinite(opRaw) ? opRaw : 255)));
+    const ok = thumbCommand(`SET ${slotId} ${hwnd} ${Math.round(fx)} ${Math.round(fy)} ${Math.round(fw)} ${Math.round(fh)} ${opacity}`);
+    return sendJson(res, 200, { ok, electron: true });
+  }
+
+  if (req.method === 'GET' && p === '/api/thumb/log') {
+    return sendJson(res, 200, { reply: state.lastThumbReply || '', electron: IS_ELECTRON });
+  }
+
+  if (req.method === 'POST' && p === '/api/thumb/clear') {
+    let body = {};
+    try {
+      body = JSON.parse((await readBody(req)) || '{}');
+    } catch {
+      body = {};
+    }
+    if (IS_ELECTRON) {
+      if (body.slot) {
+        const slot = String(body.slot || 'main').replace(/[^a-z0-9]/gi, '').slice(0, 12) || 'main';
+        thumbCommand(`CLS ${slot === 'main' ? 1 : parseInt(slot, 10) || 1}`);
+      } else {
+        thumbCommand('CLEAR');
+      }
+    }
+    return sendJson(res, 200, { ok: true });
   }
 
   if (req.method === 'GET' && p === '/api/windows') {

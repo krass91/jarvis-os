@@ -35,7 +35,7 @@
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/></svg>
               <span>Програми</span><span class="cnt" id="tabAppsCount">0</span>
             </button>
-            <button class="tab hit" data-action="tab" data-tab="windows" data-label="Прозорци" role="tab">
+            <button class="tab hit" data-action="open-workspace" data-label="Прозорци (табове)">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="13" rx="2.5"/><path d="M8 21h8M12 17v4"/></svg>
               <span>Прозорци</span><span class="cnt" id="tabWinCount">0</span>
             </button>
@@ -74,6 +74,85 @@
           <div class="pager-dots" id="pagerDots"></div>
           <div class="lib-tip" id="libTip">Щипни или почукай два пъти върху икона, за да я отвориш • Длан наляво/надясно = страница</div>
         </footer>
+      </div>
+    </section>
+
+    <!-- WORKSPACE: browser-like tabs embedded inside the camera view -->
+    <section id="workspace" class="view hidden" aria-label="Прозорци">
+      <div class="ws-topline"><span id="wsTopline">JARVIS / ПРОЗОРЦИ</span></div>
+      <div class="ws-grid">
+        <div class="ws-main">
+          <div class="ws-tabs" id="wsTabs" role="tablist"></div>
+          <div class="ws-stage" id="wsStage">
+            <div id="wsWebviews" aria-hidden="true"></div>
+
+            <div id="wsPreview" class="hidden">
+              <div class="ws-preview-head">
+                <span class="ws-preview-ico" id="wsPreviewIcon"></span>
+                <div class="ws-preview-meta">
+                  <div class="ws-preview-title" id="wsPreviewTitle">Програма</div>
+                  <div class="ws-preview-sub" id="wsPreviewSub">работи в таб</div>
+                </div>
+                <div class="ws-preview-actions">
+                  <button class="pill-btn hit" data-action="ws-focus" data-label="Отвори прозореца на програмата">Отвори прозореца</button>
+                  <button class="icon-btn hit" data-action="ws-min" data-label="Минимизирай програмата" aria-label="Минимизирай">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M5 12h14"/></svg>
+                  </button>
+                  <button class="icon-btn hit" data-action="ws-kill" data-label="Затвори програмата" aria-label="Затвори програмата">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+                  </button>
+                </div>
+              </div>
+              <div class="ws-preview-body" id="wsPreviewBody">
+                <div class="ws-thumb-slot" id="wsThumbSlot"><span class="ws-thumb-fallback" id="wsThumbFallback"></span></div>
+                <div class="ws-thumb-hit hit" id="wsThumbHit" data-action="ws-focus" data-label="Отвори прозореца"></div>
+                <div class="ws-preview-msg hidden" id="wsPreviewMsg">
+                  <div class="ws-preview-msg-text" id="wsPreviewMsgText">Програмата не работи в момента.</div>
+                  <button class="pill-btn primary hit" id="wsRelaunch" data-action="ws-relaunch" data-label="Стартирай програмата отново">Стартирай отново</button>
+                </div>
+              </div>
+            </div>
+
+            <div id="wsEmpty" class="ws-empty hidden">
+              <div class="ws-empty-kicker">JARVIS OS · ПРОЗОРЦИ</div>
+              <div class="ws-empty-title">Отвори програма или новина</div>
+              <div class="ws-empty-sub">Всичко, което отвориш, остава като таб и работи — като в браузър. Смени с един клик.</div>
+              <div class="ws-empty-chips" id="wsEmptyChips"></div>
+              <div class="ws-empty-hint">Или се върни на началния екран и избери приложение от иконите.</div>
+            </div>
+
+            <div id="wsNewTabBox" class="hidden">
+              <div class="ws-newtab-head">
+                <span class="ws-side-kicker">НОВ ТАБ</span>
+                <button class="icon-btn hit" data-action="ws-newtabclose" data-label="Затвори" aria-label="Затвори">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+                </button>
+              </div>
+              <div class="ws-newtab-row">
+                <input id="newTabInput" type="text" placeholder="Търси в Google или въведи адрес (напр. news.google.com)…" autocomplete="off" spellcheck="false" aria-label="Адрес или търсене">
+                <button class="pill-btn primary hit" data-action="ws-newtabgo" data-label="Отвори новия таб">Отвори</button>
+              </div>
+              <div class="ws-newtab-quick" id="wsNewTabChips"></div>
+            </div>
+          </div>
+        </div>
+
+        <aside class="ws-side">
+          <div class="ws-side-top">
+            <div class="ws-side-kicker">JARVIS <span>/</span> ПРОЗОРЦИ</div>
+            <div class="ws-side-title">Отворени табове <span id="wsCount">0</span></div>
+          </div>
+          <div class="ws-tablist" id="wsTabList"></div>
+          <div class="ws-news-block">
+            <div class="ws-side-kicker">НОВИНИ И УЕБ</div>
+            <div class="ws-chips" id="wsChips"></div>
+          </div>
+          <div class="ws-side-hint">Клик на таб = смяна • ✕ = махни таба • + = нов таб (сайт или търсене)</div>
+        </aside>
+      </div>
+      <div class="ws-sub">
+        <div class="ws-sub-meta" id="wsSubMeta"></div>
+        <div class="ws-sub-text" id="wsSubText"></div>
       </div>
     </section>
 
@@ -291,7 +370,7 @@
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/></svg>
         <span>Всички</span>
       </button>
-      <button class="dock-btn hit" data-action="open-library" data-tab="windows" data-label="Отворени прозорци" data-sub="W">
+      <button class="dock-btn hit" data-action="open-workspace" data-label="Прозорци (табове)" data-sub="W">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="13" rx="2.5"/><path d="M8 21h8M12 17v4"/></svg>
         <span>Прозорци</span>
       </button>

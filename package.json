@@ -1,8 +1,8 @@
 {
   "name": "jarvis-os",
   "productName": "JARVIS OS",
-  "version": "1.0.6",
-  "description": "JARVIS OS - СѓРїСЂР°РІР»РµРЅРёРµ РЅР° РёРЅСЃС‚Р°Р»РёСЂР°РЅРёС‚Рµ С‚Рё РїСЂРѕРіСЂР°РјРё СЃ Р¶РµСЃС‚РѕРІРµ РїСЂРµРґ РєР°РјРµСЂР°С‚Р°",
+  "version": "1.1.0",
+  "description": "JARVIS OS – портъбъл launcher за Windows: прозорци и сайтове като табове вътре в камерата, жестове, мишка и клавиатура, работен плот със собствен фон",
   "author": "JARVIS OS",
   "license": "MIT",
   "main": "electron/main.js",
@@ -30,16 +30,48 @@
       "package.json"
     ],
     "extraResources": [
-      { "from": "server.js", "to": "jarvis/server.js" },
-      { "from": "public", "to": "jarvis/public" },
-      { "from": "bin", "to": "jarvis/bin" },
-      { "from": "helper", "to": "jarvis/helper" },
-      { "from": "build/icon.ico", "to": "jarvis/icon.ico" },
-      { "from": "data", "to": "jarvis/data", "filter": ["apps.json", "icons/**/*"] }
+      {
+        "from": "server.js",
+        "to": "jarvis/server.js"
+      },
+      {
+        "from": "public",
+        "to": "jarvis/public"
+      },
+      {
+        "from": "bin",
+        "to": "jarvis/bin"
+      },
+      {
+        "from": "helper",
+        "to": "jarvis/helper"
+      },
+      {
+        "from": "build/icon.ico",
+        "to": "jarvis/icon.ico"
+      },
+      {
+        "from": "node_modules/koffi",
+        "to": "jarvis/node_modules/koffi"
+      },
+      {
+        "from": "node_modules/@koromix",
+        "to": "jarvis/node_modules/@koromix"
+      },
+      {
+        "from": "data",
+        "to": "jarvis/data",
+        "filter": [
+          "apps.json",
+          "icons/**/*"
+        ]
+      }
     ],
     "win": {
       "icon": "build/icon.ico"
     }
+  },
+  "dependencies": {
+    "koffi": "^3.5.1"
   }
 }
-
